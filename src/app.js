@@ -201,7 +201,7 @@ const app = {
       sub = `${ago(last.t, now)[0].toUpperCase()}${ago(last.t, now).slice(1)}.${state.passages.length < 6 ? ' Hold anywhere to check in.' : ''}`;
     } else {
       line = 'Hold anywhere.';
-      sub = 'Slide toward how it feels. Stay longer the further you are from ordinary. Let go to keep it.';
+      sub = 'Slide toward how it feels. Rest your thumb to go further from ordinary, stir it to come back. Let go to keep it.';
     }
     el.line.textContent = line;
     el.sub.textContent = sub;
@@ -247,7 +247,7 @@ const app = {
         if (text !== this.liveText) {
           this.liveText = text;
           el.line.textContent = text;
-          el.sub.textContent = formed ? 'Let go to keep it.' : '';
+          el.sub.textContent = !formed ? '' : this.state.passages.length < 8 ? 'Rest to go further, stir to come back. Let go to keep it.' : 'Let go to keep it.';
           el.action.hidden = true;
         }
       },

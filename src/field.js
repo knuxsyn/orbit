@@ -4,7 +4,9 @@
 //
 //   left  <-> right   tone    (rough ... radiant)
 //   down  <-> up      charge  (still ... electric)
-//   how long you stay far     (ordinary ... another world)
+//   how long you rest  far    (ordinary ... another world)
+//                             resting takes you further out; stirring the
+//                             thumb brings you back, so it can go down as well as up
 //
 // How the orb is drawn is the legend for everything else in Orbit:
 //   colour = tone and charge, size = far, how far its edge and filaments
@@ -16,7 +18,7 @@ import { palette, css } from './color.js';
 import { World } from './world.js';
 
 const FORM_MS = 280; // a touch shorter than this is not a check-in
-const FAR_MS = 5000; // holding this long after forming reaches "another world"
+const FAR_MS = 5000; // resting this long after forming reaches "another world"
 const REST = { tone: 50, charge: 35, far: 15, open: 35, clear: 70 };
 const TAU = Math.PI * 2;
 const FILAMENTS = 60;
@@ -202,7 +204,7 @@ export class Field {
     try { this.canvas.setPointerCapture(e.pointerId); } catch { /* not capturable; moves still arrive */ }
     const p = this.read(e);
     this.mode = 'held';
-    this.hold = { id: e.pointerId, t0: performance.now(), ...p, far: 0, formed: false };
+    this.hold = { id: e.pointerId, t0: performance.now(), tPrev: performance.now(), ...p, far: 0, formed: false, path: 0, speed: 0 };
     Object.assign(this.target, { x: p.x, y: p.y, tone: p.tone, charge: p.charge, far: 0, open: REST.open, clear: REST.clear, presence: 1 });
     // Start from the touch, not from wherever the resting orb was.
     Object.assign(this.cur, { x: p.x, y: p.y, presence: 0, far: 0 });
@@ -213,7 +215,9 @@ export class Field {
 
   move(e) {
     if (this.mode !== 'held' || e.pointerId !== this.hold.id) return;
-    Object.assign(this.hold, this.read(e));
+    const p = this.read(e);
+    this.hold.path += Math.hypot((p.x - this.hold.x) * this.w, (p.y - this.hold.y) * this.h); // how much the thumb has travelled
+    Object.assign(this.hold, p);
   }
 
   up(e) {
@@ -312,7 +316,16 @@ export class Field {
           if (!still) world.pulse(hold.x * w, hold.y * h, 0.5, 360, 80);
           this.beat = 0.9;
         }
-        hold.far = 100 * clamp((held - FORM_MS) / FAR_MS);
+        // Rest to go further out; stir to come back. A slow slide to a new
+        // place roughly holds its ground; a quick stir sinks it within two seconds.
+        const real = Math.min(1, (now - hold.tPrev) / 1000);
+        hold.tPrev = now;
+        if (hold.formed && real > 0) {
+          hold.speed = lerp(hold.speed, hold.path / real, 0.5); // pixels a second
+          const stir = clamp((hold.speed - 40) / 360);
+          hold.far = clamp(hold.far + (100000 / FAR_MS) * (1 - 3.2 * stir) * real, 0, 100);
+        }
+        hold.path = 0;
       }
       Object.assign(target, { x: hold.x, y: hold.y, tone: hold.tone, charge: hold.charge, far: hold.far });
       this.handlers.onLive?.({ tone: hold.tone, charge: hold.charge, far: hold.far }, hold.formed);
