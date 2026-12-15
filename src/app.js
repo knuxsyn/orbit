@@ -2,7 +2,7 @@
 
 import {
   addPoint, autoClose, dueEchoes, lastPoint, openPassage, landPassage, findPassage, describe,
-  threadOf, replayOf, timelapseOf, DAY,
+  threadOf, replayOf, timelapseOf, DAY, INSTRUMENT,
 } from './model.js';
 import { palette } from './color.js';
 import { Vault, askToPersist } from './store.js';
@@ -67,9 +67,21 @@ const app = {
 
   // ---- the check-in ------------------------------------------------------
 
-  released(dims) {
+  // `made` is how the hold was made; the rest of the record is read here, as
+  // it is kept. None of it is asked, and none of it changes the gesture.
+  released(dims, made) {
     const echo = this.ui.echo;
-    const ref = addPoint(this.state, { dims, now: this.now(), echoOf: echo ? { passageId: echo.passageId, key: echo.key } : null });
+    const now = this.now();
+    const how = {
+      v: INSTRUMENT,
+      tz: -new Date(now).getTimezoneOffset(),
+      by: made.by,
+      holdMs: made.holdMs,
+      farHeld: dims.far,
+      sound: made.sound,
+      reduced: this.field.reduced,
+    };
+    const ref = addPoint(this.state, { dims, now, how, echoOf: echo ? { passageId: echo.passageId, key: echo.key } : null });
     const passage = findPassage(this.state, ref.passageId);
     const kind = echo ? 'echo' : passage.open ? 'during' : 'fresh';
     this.ui.echo = null;
@@ -374,7 +386,12 @@ const app = {
           el.action.hidden = true;
         }
       },
-      onRelease: dims => { this.ui.holding = false; this.score.resolve(dims); this.released(dims); },
+      onRelease: (dims, made) => {
+        this.ui.holding = false;
+        const sound = this.score.status; // as it was while rating, before the bell is struck
+        this.score.resolve(dims);
+        this.released(dims, { ...made, sound });
+      },
       onTooShort: cancelled => { this.ui.holding = false; this.score.hush(); this.home(); if (!cancelled) this.toast('Hold a little longer, then let go.'); },
     });
     this.measure();

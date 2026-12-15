@@ -324,6 +324,8 @@ export class Field {
       return;
     }
     const dims = { tone: Math.round(hold.tone), charge: Math.round(hold.charge), far: Math.round(hold.far) };
+    // how it was made: by touch and for how long, or with the keyboard
+    const made = hold.keys ? { by: 'keys', holdMs: null } : { by: 'hold', holdMs: performance.now() - hold.t0 };
     this.restAt = { x: hold.x, y: hold.y };
 
     // Letting go: the light you gathered goes out through the whole night.
@@ -334,7 +336,7 @@ export class Field {
       this.world.scatter(x, y, Math.min(this.w, this.h) * (0.075 + 0.27 * hold.far / 100));
       this.after = { at: this.world.t + 0.34, x, y };
     }
-    this.handlers.onRelease?.(dims);
+    this.handlers.onRelease?.(dims, made);
   }
 
   cancel() {

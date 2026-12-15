@@ -38,6 +38,14 @@ export class Score {
   #partials = [];
   #order = 0; // 0 to 1: how much symmetry the check-in in play was matched with
 
+  // Whether the score can be heard right now: 'on', 'off' (switched off), or
+  // 'blocked' (switched on, but the device is not letting it play). A phone on
+  // silent still reads 'on': the page has no way to know.
+  get status() {
+    if (!this.enabled) return 'off';
+    return this.#ctx?.state === 'running' ? 'on' : 'blocked';
+  }
+
   // Call from inside a touch, so the browser lets sound start.
   wake() {
     if (!this.enabled) return false;

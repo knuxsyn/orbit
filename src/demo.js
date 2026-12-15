@@ -2,7 +2,7 @@
 // generated here, held in memory only, and never saved. Deterministic, so the
 // sample sky looks the same every time.
 
-import { emptyState, addPoint, namePassage, setKind, beginPassage, landPassage, updatePoint, setMatch, DAY } from './model.js';
+import { emptyState, addPoint, namePassage, setKind, beginPassage, landPassage, updatePoint, setMatch, DAY, INSTRUMENT } from './model.js';
 import { suggest, kindFrom } from './kinds.js';
 
 const HOUR = 36e5;
@@ -20,6 +20,21 @@ export function sampleState(now) {
   const jitter = spread => (rand() - 0.5) * 2 * spread;
   const start = now - 112 * DAY;
   const s = emptyState(start);
+
+  // How each sample check-in was "made". It draws from a second run of
+  // numbers, so the sky itself is the same as it was before this was added.
+  // No effect is built in: sound on and sound off differ only by chance.
+  const chance = rng(606);
+  const madeAt = (dims, t) => {
+    const far = Math.max(0, Math.min(100, Math.round(dims.far)));
+    const [a, b, c] = [chance(), chance(), chance()];
+    const moved = a < 0.16 ? (far >= 50 ? -1 : 1) * (9 + Math.floor(b * 14)) : 0; // changed on the string afterwards
+    return {
+      v: INSTRUMENT, tz: -new Date(t).getTimezoneOffset(), by: 'hold', holdMs: 1500 + far * 55 + b * 2600,
+      farHeld: far - moved, sound: c < 0.42 ? 'off' : 'on', reduced: false,
+    };
+  };
+  const add = (dims, t, echoOf = null) => addPoint(s, { dims, now: t, echoOf, how: madeAt(dims, t) });
 
   // The ground drifts over sixteen weeks: a little brighter, calmer, more open.
   const ground = day => {
@@ -55,14 +70,14 @@ export function sampleState(now) {
   const made = [];
   for (const e of events) {
     if (e.kind === 'ground') {
-      addPoint(s, { dims: ground(e.day), now: e.t });
+      add(ground(e.day), e.t);
       continue;
     }
     const { p } = e;
     let id = null;
     p.arc.forEach(([h, tone, charge, far, open, clear], i) => {
       const t = e.t + h * HOUR;
-      const r = addPoint(s, { dims: { tone, charge, far, open, clear }, now: t });
+      const r = add({ tone, charge, far, open, clear }, t);
       if (i === 0) {
         id = r.passageId;
         namePassage(s, id, p.name);
@@ -83,7 +98,7 @@ export function sampleState(now) {
       const t = end + echoDays[i] * DAY + 3 * HOUR;
       if (t > now) return;
       const g = ground((t - start) / DAY);
-      addPoint(s, { dims: { ...g, pull }, now: t, echoOf: { passageId: id, key: echoKeys[i] } });
+      add({ ...g, pull }, t, { passageId: id, key: echoKeys[i] });
     });
   }
 

@@ -457,6 +457,7 @@ input.title-input:focus-visible { padding-bottom: 3px; }
 .point-orb { align-self: flex-start; padding-top: 4px; }
 .point-text { flex: 1; min-width: 0; }
 .point-when { font-size: 15px; color: var(--ink-soft); }
+.point-how { font-size: 14px; color: var(--ink-soft); }
 .view .point-text p + p { margin-top: 2px; }
 .note { font-style: italic; overflow-wrap: anywhere; }
 

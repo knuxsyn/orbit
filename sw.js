@@ -3,7 +3,7 @@
 // It never sees your check-ins (those live in IndexedDB) and it only ever
 // fetches Orbit's own files from Orbit's own address.
 
-const VERSION = 'orbit-5';
+const VERSION = 'orbit-6';
 const FILES = [
   './',
   'index.html',

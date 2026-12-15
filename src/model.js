@@ -4,13 +4,20 @@
 //   state   { v, createdAt, passages[] }
 //   passage { id, name, kind, startedAt, endedAt, open, echo, points[] }
 //   kind    { family, type, details, raw }   what it was, if said (see kinds.js)
-//   point   { id, t, phase, echoKey, tone, charge, far, open, clear, pull, note }
+//   point   { id, t, phase, echoKey, tone, charge, far, open, clear, pull, note, match, how }
+//   how     { v, tz, by, holdMs, farHeld, sound, reduced }   how it was made (see INSTRUMENT)
 //
 // Every dimension is 0..100, or null when it was not answered. Null is never
 // replaced with a default: a skipped question must not look like a 50.
 
 export const DAY = 864e5;
 const HOUR = 36e5;
+
+// The version of Orbit that makes a check-in, kept on the check-in. It is the
+// same number as VERSION in sw.js (a test holds them together): raise both
+// with every release, so a number can always be traced to the exact gesture,
+// picture and sound that produced it.
+export const INSTRUMENT = 6;
 
 export const DIMS = ['tone', 'charge', 'far', 'open', 'clear'];
 
@@ -59,32 +66,65 @@ export function openPassage(state) {
   return state.passages.find(p => p.open) || null;
 }
 
-function makePoint(dims, now, phase, echoKey = null) {
+// How a check-in was made, kept beside its numbers so they can be read
+// honestly later. Nothing here is asked: the app notes it as you let go.
+//
+//   v        the version of Orbit that made it
+//   tz       the clock's offset from UTC in minutes, east positive
+//   by       'hold' (a touch) or 'keys' (the keyboard)
+//   holdMs   how long the touch lasted
+//   farHeld  what Far was on letting go, before any change on its string
+//   sound    'on', 'off' (switched off), or 'blocked' (on, but the device was
+//            not letting it play). A phone on silent cannot be told from 'on'.
+//   reduced  whether the device asked for reduced motion
+//
+// As everywhere, what is not known is null. Check-ins made before version 6
+// have no record at all (how: null), and are never filled in afterwards.
+const HOW_BY = ['hold', 'keys'];
+const HOW_SOUND = ['on', 'off', 'blocked'];
+
+function cleanHow(how) {
+  if (!how || typeof how !== 'object') return null;
+  const whole = (v, low, high) => (Number.isFinite(v) ? Math.max(low, Math.min(high, Math.round(v))) : null);
+  const by = HOW_BY.includes(how.by) ? how.by : null;
+  return {
+    v: whole(how.v, 0, 1e6),
+    tz: whole(how.tz, -720, 840), // the world's zones run from 12 hours behind to 14 ahead
+    by,
+    holdMs: by === 'hold' ? whole(how.holdMs, 0, HOUR) : null,
+    farHeld: clampValue(how.farHeld),
+    sound: HOW_SOUND.includes(how.sound) ? how.sound : null,
+    reduced: typeof how.reduced === 'boolean' ? how.reduced : null,
+  };
+}
+
+function makePoint(dims, now, phase, { echoKey = null, how = null } = {}) {
   const pt = { id: newId(), t: now, phase, echoKey };
   for (const k of VALUE_KEYS) pt[k] = clampValue(dims[k]);
   pt.note = null;
   pt.match = null;
+  pt.how = cleanHow(how);
   return pt;
 }
 
 // Record one check-in. It answers an echo, joins the open passage, or stands
-// alone as a closed one-point passage.
-export function addPoint(state, { dims, now, echoOf = null }) {
+// alone as a closed one-point passage. `how` is how it was made, if known.
+export function addPoint(state, { dims, now, echoOf = null, how = null }) {
   if (echoOf) {
     const p = findPassage(state, echoOf.passageId);
     if (p) {
-      const pt = makePoint(dims, now, 'echo', echoOf.key);
+      const pt = makePoint(dims, now, 'echo', { echoKey: echoOf.key, how });
       p.points.push(pt);
       return { passageId: p.id, pointId: pt.id };
     }
   }
   const open = openPassage(state);
   if (open) {
-    const pt = makePoint(dims, now, 'during');
+    const pt = makePoint(dims, now, 'during', { how });
     open.points.push(pt);
     return { passageId: open.id, pointId: pt.id };
   }
-  const pt = makePoint(dims, now, 'pulse');
+  const pt = makePoint(dims, now, 'pulse', { how });
   const p = { id: newId(), name: null, kind: null, startedAt: now, endedAt: now, open: false, echo: false, points: [pt] };
   state.passages.push(p);
   return { passageId: p.id, pointId: pt.id };
@@ -384,6 +424,61 @@ export function matchWords(match) {
   if (match.symmetry !== null && match.symmetry !== undefined) parts.push(FOLD_WORDS[foldOf(match.symmetry)]);
   if (match.curve !== null && match.curve !== undefined) parts.push(CURVE_WORDS[bucket(match.curve)]);
   return parts.join(', ');
+}
+
+// ---- how it was made ------------------------------------------------------
+
+// Where a check-in's Far came from: 'hold', 'keys', or 'string' when it was
+// changed on its string after letting go. Null when that was not recorded.
+export function farSetBy(pt) {
+  const how = pt?.how;
+  if (!how || typeof how !== 'object' || typeof how.farHeld !== 'number') return null;
+  if (pt.far !== how.farHeld) return 'string';
+  return HOW_BY.includes(how.by) ? how.by : null;
+}
+
+// One quiet line for a check-in: "Held 4.2 s · sound on".
+export function howWords(pt) {
+  const how = pt?.how;
+  if (!how || typeof how !== 'object') return '';
+  const parts = [];
+  if (how.by === 'keys') parts.push('Made with the keyboard');
+  else if (typeof how.holdMs === 'number') parts.push(`Held ${seconds(how.holdMs)}`);
+  if (HOW_SOUND.includes(how.sound)) parts.push({ on: 'sound on', off: 'sound off', blocked: 'sound not playing' }[how.sound]);
+  if (farSetBy(pt) === 'string') parts.push(`far moved from ${how.farHeld} on its string`);
+  if (how.reduced === true) parts.push('reduced motion');
+  return parts.join(' · ');
+}
+
+export function seconds(ms) {
+  const sec = ms / 1000;
+  return `${sec < 10 ? Math.round(sec * 10) / 10 : Math.round(sec)} s`;
+}
+
+// A reading of how the check-ins were made, for the questions the record
+// exists to answer: is the hold a usable way to say how far (how often is Far
+// changed on its string afterwards), and does the score change what is kept
+// or how long the hold lasts (sound on against sound off).
+export function captureStats(state) {
+  const pts = state.passages.flatMap(p => p.points).filter(pt => pt.how && typeof pt.how === 'object');
+  const held = pts.filter(pt => pt.how.by === 'hold' && typeof pt.how.farHeld === 'number');
+  const side = sound => {
+    const of = pts.filter(pt => pt.how.sound === sound);
+    const tones = of.map(pt => pt.tone).filter(v => typeof v === 'number');
+    return {
+      n: of.length,
+      holdMs: median(of.map(pt => pt.how.holdMs)),
+      tone: tones.length ? Math.round(tones.reduce((a, b) => a + b, 0) / tones.length) : null,
+    };
+  };
+  return {
+    n: pts.length,
+    held: held.length,
+    farMoved: held.filter(pt => farSetBy(pt) === 'string').length,
+    on: side('on'),
+    off: side('off'),
+    blocked: pts.filter(pt => pt.how.sound === 'blocked').length,
+  };
 }
 
 // Validate something read from storage or a backup file.

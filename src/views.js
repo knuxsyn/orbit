@@ -4,7 +4,7 @@
 
 import {
   DIMS, DIM_INFO, DAY, ECHOES, echoSchedule, groundPoints, groundShift, passageShift, pullOf, wordFor, describe,
-  namePassage, removePassage, removePoint, setEcho, timelapseOf, matchWords,
+  namePassage, removePassage, removePoint, setEcho, timelapseOf, matchWords, howWords, captureStats, seconds, INSTRUMENT,
 } from './model.js';
 import { palette, css } from './color.js';
 import { buildCalendar } from './ics.js';
@@ -325,6 +325,7 @@ export function passageView(app, id) {
           h('p', {}, describe(pt), extra.length ? ` ${extra.join(', ')[0].toUpperCase()}${extra.join(', ').slice(1)}.` : ''),
           pt.match ? h('p', { class: 'point-when' }, `Matched: ${matchWords(pt.match)}`) : null,
           pt.note ? h('p', { class: 'note' }, pt.note) : null,
+          howWords(pt) ? h('p', { class: 'point-how' }, howWords(pt)) : null, // how it was made, quietly
           confirmButton('Remove', 'Tap again to remove', () => { removePoint(state, p.id, pt.id); app.commit(); })));
     })));
 
@@ -468,6 +469,33 @@ export function vaultView(app) {
     h('table', { class: 'shift legend-table' }, h('tbody', {},
       [...DIMS, 'pull'].map(d => h('tr', {}, h('th', { scope: 'row' }, DIM_INFO[d].label), h('td', {}, `${DIM_INFO[d].low} to ${DIM_INFO[d].high}`))))),
     h('p', { class: 'fine' }, 'Each is a number from 0 to 100, with the time, and any name or words you add. A question you skip is stored as unanswered, never as a middle value.'));
+
+  // how each one was made
+  const note = (name, text) => h('tr', {}, h('th', { scope: 'row' }, name), h('td', {}, text));
+  view.append(h('p', {}, 'Beside each check-in, Orbit also notes how it was made. None of this is asked. It is written down as you let go.'),
+    h('table', { class: 'shift legend-table' }, h('tbody', {},
+      note('Version', `Which version of Orbit made it. This is version ${INSTRUMENT}.`),
+      note('Time zone', 'How far your clock was from world time (UTC), so the hour still means the same after you travel. It is an offset, not a place.'),
+      note('Hold', 'How long you held, and what Far was when you let go, so a later change on its string can be seen.'),
+      note('Sound', 'Whether the score was on, off, or switched on but not playing. Orbit cannot tell if your phone was on silent.'),
+      note('Motion', 'Whether your phone asked for reduced motion.'))),
+    h('p', { class: 'fine' }, 'This is here so the numbers can be read honestly later. Whether colour and sound that answer your hand nudge what you record is an open question, and this is how it gets tested. Check-ins made before version 6 do not have these notes, and they are never filled in afterwards.'));
+
+  const made = captureStats(app.state);
+  if (made.n) {
+    const cell = (v, show = String) => h('td', {}, v === null ? 'none' : show(v));
+    view.append(h('p', {}, 'So far, on this device:'),
+      h('table', { class: 'shift' },
+        h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, ''), h('th', { scope: 'col' }, 'Sound on'), h('th', { scope: 'col' }, 'Sound off'))),
+        h('tbody', {},
+          h('tr', {}, h('th', { scope: 'row' }, 'Check-ins'), cell(made.on.n), cell(made.off.n)),
+          h('tr', {}, h('th', { scope: 'row' }, 'Typical hold'), cell(made.on.holdMs, seconds), cell(made.off.holdMs, seconds)),
+          h('tr', {}, h('th', { scope: 'row' }, 'Average tone'), cell(made.on.tone), cell(made.off.tone)))),
+      h('p', { class: 'fine' },
+        made.held ? `Far was changed on its string after letting go in ${made.farMoved} of ${made.held}. ` : '',
+        made.blocked ? `Sound was switched on but not playing for ${made.blocked}. ` : '',
+        made.on.n < 20 || made.off.n < 20 ? 'With fewer than 20 check-ins each way, a difference between the two columns means little yet.' : ''));
+  }
 
   // sample + erase
   view.append(h('h2', {}, 'Start over'),
