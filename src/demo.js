@@ -1,0 +1,92 @@
+// Sample data for looking around before there is any of your own. It is
+// generated here, held in memory only, and never saved. Deterministic, so the
+// sample sky looks the same every time.
+
+import { emptyState, addPoint, namePassage, beginPassage, landPassage, updatePoint, DAY } from './model.js';
+
+const HOUR = 36e5;
+
+function rng(seed) {
+  let s = seed >>> 0;
+  return () => {
+    s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+    return s / 4294967296;
+  };
+}
+
+export function sampleState(now) {
+  const rand = rng(20261214);
+  const jitter = spread => (rand() - 0.5) * 2 * spread;
+  const start = now - 112 * DAY;
+  const s = emptyState(start);
+
+  // The ground drifts over sixteen weeks: a little brighter, calmer, more open.
+  const ground = day => {
+    const k = day / 112;
+    return {
+      tone: 44 + 16 * k + jitter(7),
+      charge: 62 - 20 * k + jitter(8),
+      far: 8 + jitter(6),
+      open: 30 + 30 * k + jitter(7),
+      clear: 46 + 18 * k + jitter(8),
+    };
+  };
+
+  const passages = [
+    { day: 6, name: 'Cold plunge', arc: [[0, 42, 70, 12, 30, 45], [0.2, 58, 88, 55, 40, 80], [0.6, 70, 40, 24, 48, 78]], pulls: [22, 10] },
+    { day: 19, name: 'Breathwork', arc: [[0, 46, 58, 10, 32, 50], [0.5, 60, 80, 72, 70, 55], [1.1, 82, 30, 60, 84, 74], [1.6, 76, 24, 28, 66, 80]], pulls: [64, 58, 41] },
+    { day: 33, name: 'Hamburger', arc: [[0, 72, 38, 6, 40, 50]], pulls: null },
+    { day: 47, name: 'Five-day silent retreat', arc: [[0, 50, 55, 10, 36, 52], [30, 38, 62, 40, 44, 40], [70, 66, 22, 66, 78, 86], [118, 80, 18, 58, 82, 90]], pulls: [88, 84, 79] },
+    { day: 71, name: 'Yoga', arc: [[0, 52, 48, 8, 44, 56], [1.3, 70, 28, 22, 58, 72]], pulls: [30] },
+    { day: 86, name: 'Mushrooms, 2 g', arc: [[0, 58, 52, 10, 50, 60], [1.2, 40, 78, 82, 72, 34], [2.6, 86, 60, 96, 97, 70], [4.5, 90, 34, 62, 90, 82], [6.5, 80, 22, 30, 76, 84]], pulls: [92, 90] },
+    { day: 104, name: 'Sauna', arc: [[0, 60, 40, 8, 56, 62], [0.7, 74, 22, 34, 66, 74]], pulls: [18] },
+  ];
+  const echoDays = [1, 7, 30, 90];
+  const echoKeys = ['1d', '1w', '1m', '3m'];
+
+  const events = [];
+  for (let day = 0; day < 112; day += 2 + Math.floor(rand() * 2)) {
+    events.push({ t: start + day * DAY + (8 + rand() * 12) * HOUR, kind: 'ground', day });
+  }
+  for (const p of passages) events.push({ t: start + p.day * DAY + 15 * HOUR, kind: 'passage', p });
+  events.sort((a, b) => a.t - b.t);
+
+  const made = [];
+  for (const e of events) {
+    if (e.kind === 'ground') {
+      addPoint(s, { dims: ground(e.day), now: e.t });
+      continue;
+    }
+    const { p } = e;
+    let id = null;
+    p.arc.forEach(([h, tone, charge, far, open, clear], i) => {
+      const t = e.t + h * HOUR;
+      const r = addPoint(s, { dims: { tone, charge, far, open, clear }, now: t });
+      if (i === 0) {
+        id = r.passageId;
+        namePassage(s, id, p.name);
+        if (p.arc.length > 1) beginPassage(s, id);
+      }
+      if (i === p.arc.length - 1 && p.arc.length > 1) landPassage(s, id, t);
+    });
+    made.push({ id, p, end: e.t + p.arc.at(-1)[0] * HOUR });
+  }
+
+  for (const { id, p, end } of made) {
+    if (!p.pulls) continue;
+    const passage = s.passages.find(x => x.id === id);
+    passage.echo = true;
+    p.pulls.forEach((pull, i) => {
+      const t = end + echoDays[i] * DAY + 3 * HOUR;
+      if (t > now) return;
+      const g = ground((t - start) / DAY);
+      addPoint(s, { dims: { ...g, pull }, now: t, echoOf: { passageId: id, key: echoKeys[i] } });
+    });
+  }
+
+  const retreat = s.passages.find(x => x.name === 'Five-day silent retreat');
+  if (retreat) updatePoint(s, retreat.id, retreat.points[2].id, { note: 'Day three. The noise stopped arguing with itself.' });
+
+  s.passages.sort((a, b) => a.startedAt - b.startedAt);
+  return s;
+}

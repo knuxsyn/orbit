@@ -1,0 +1,458 @@
+// The three views that sit over the field: Sky (the long view), a single
+// Passage, and the Vault (privacy, lock, backup). Each function returns a
+// fresh DOM tree; the app re-renders the open view whenever data changes.
+
+import {
+  DIMS, DIM_INFO, DAY, echoSchedule, groundPoints, groundShift, passageShift, pullOf, wordFor, describe,
+  namePassage, removePassage, removePoint, setEcho, landPassage,
+} from './model.js';
+import { palette, css } from './color.js';
+import { buildCalendar } from './ics.js';
+import { h, s, orb, orbStops, ago, clock, shortDate, weekday, monthName, span, inTime, signed, giveFile } from './ui.js';
+
+const own = p => p.points.filter(pt => pt.phase !== 'echo');
+const peak = p => own(p).reduce((a, b) => ((b.far ?? 0) > (a.far ?? 0) ? b : a), own(p)[0]);
+const isBody = p => Boolean(p.name) || own(p).length > 1;
+const title = p => p.name || (own(p).length > 1 ? 'Unnamed passage' : 'Quiet check-in');
+
+function back(label, href) {
+  return h('a', { class: 'back', href },
+    s('svg', { viewBox: '0 0 12 20', width: '9', height: '15', 'aria-hidden': 'true' },
+      s('path', { d: 'M10 2 2 10l8 8', fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })),
+    label);
+}
+
+function sampleBanner(app) {
+  if (!app.vault.demo) return null;
+  return h('p', { class: 'banner' }, 'Sample data. None of this is yours, and none of it is saved. ',
+    h('button', { class: 'link', onclick: () => app.leaveDemo() }, 'Leave the sample'));
+}
+
+// ---- Sky ----------------------------------------------------------------
+
+const RANGES = [[30, '30 days'], [90, '90 days'], [365, 'A year']];
+
+export function skyView(app) {
+  const { state } = app;
+  const now = app.now();
+  const range = app.ui.range;
+  const bodies = state.passages.filter(isBody).sort((a, b) => b.startedAt - a.startedAt);
+  const quiet = state.passages.filter(p => !isBody(p)).sort((a, b) => b.startedAt - a.startedAt);
+
+  const view = h('section', { class: 'view', 'aria-labelledby': 'sky-title' },
+    back('Field', '#'),
+    sampleBanner(app),
+    h('h1', { id: 'sky-title' }, 'Sky'));
+
+  if (!state.passages.length) {
+    view.append(
+      h('p', { class: 'lede' }, 'Nothing is up here yet. Each check-in you keep adds to this sky, and over weeks it shows what moved and what stayed.'),
+      h('p', {}, h('button', { class: 'btn', onclick: () => app.enterDemo() }, 'See a sample sky')));
+    return view;
+  }
+
+  view.append(
+    h('div', { class: 'ranges', role: 'group', 'aria-label': 'Time range' },
+      RANGES.map(([days, label]) => h('button', {
+        class: 'range', 'aria-pressed': String(days === range), onclick: () => { app.ui.range = days; app.render(); },
+      }, label))),
+    skyChart(app, now, range),
+    h('p', { class: 'legend' }, 'The band is your ground. Each body is something you named: bigger means it is still pulling on you, a dashed outline means it has not been weighed by an echo yet.'),
+    groundSection(state, now, range),
+    h('h2', {}, 'Passages'),
+    bodies.length
+      ? h('ul', { class: 'rows' }, bodies.map(p => passageRow(p, now)))
+      : h('p', { class: 'soft' }, 'Name a check-in and it appears here.'));
+
+  if (quiet.length) {
+    view.append(h('details', { class: 'quiet' },
+      h('summary', {}, `Quiet check-ins (${quiet.length})`),
+      h('ul', { class: 'rows' }, quiet.slice(0, 200).map(p => passageRow(p, now)))));
+  }
+  return view;
+}
+
+function passageRow(p, now) {
+  const pk = peak(p);
+  const w = pullOf(p);
+  const size = w.weighed ? 22 + 0.3 * w.pull : 22 + 0.12 * (w.peakFar ?? 0);
+  let line;
+  if (p.open) line = 'Open now';
+  else if (w.weighed) line = `Pull ${w.pull}, ${wordFor('pull', w.pull)}`;
+  else if (p.echo) line = 'Not weighed yet';
+  else line = describe(pk).replace(/\.$/, '');
+  return h('li', {},
+    h('a', { class: 'row', href: `#passage/${p.id}` },
+      h('span', { class: 'row-orb' }, orb(pk, Math.round(size), { hollow: p.echo && !w.weighed })),
+      h('span', { class: 'row-text' },
+        h('span', { class: 'row-name' }, title(p)),
+        h('span', { class: 'row-meta' }, `${ago(p.startedAt, now)} · ${line}`))));
+}
+
+function groundSection(state, now, range) {
+  const g = groundShift(state, { from: now - range * DAY });
+  const period = range === 365 ? 'this year' : `these ${range} days`;
+  const box = h('div', { class: 'ground' }, h('h2', {}, 'Your ground'));
+  if (!g.enough) {
+    box.append(h('p', {}, `Too early to tell for ${period}. Orbit reads your ground from unnamed check-ins, the before of each passage, and echoes. ${g.need === 1 ? 'One more' : `${g.need} more`} and it can say whether anything has moved.`));
+    return box;
+  }
+  const moved = DIMS.filter(d => g.deltas[d] !== null && Math.abs(g.deltas[d]) >= 8);
+  const steady = DIMS.filter(d => g.deltas[d] !== null && Math.abs(g.deltas[d]) < 8);
+  box.append(h('p', { class: 'soft' }, `Your first ${g.k} ground check-ins of ${period} (from ${shortDate(g.from, now)}), against your latest ${g.k} (since ${shortDate(g.recentFrom, now)}).`));
+  if (moved.length) {
+    box.append(h('table', { class: 'shift' },
+      h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'What moved'), h('th', { scope: 'col' }, 'Then'), h('th', { scope: 'col' }, 'Now'), h('th', { scope: 'col' }, 'Shift'))),
+      h('tbody', {}, moved.map(d => h('tr', {},
+        h('th', { scope: 'row' }, g.deltas[d] > 0 ? DIM_INFO[d].more : DIM_INFO[d].less),
+        h('td', {}, Math.round(g.then[d])), h('td', {}, Math.round(g.now[d])),
+        h('td', { class: 'delta' }, signed(g.deltas[d])))))));
+  } else {
+    box.append(h('p', {}, `Nothing has moved by more than a few points across ${period}. Your ground is holding.`));
+  }
+  if (moved.length && steady.length) {
+    box.append(h('p', { class: 'soft' }, `Holding steady: ${steady.map(d => DIM_INFO[d].label.toLowerCase()).join(', ')}.`));
+  }
+  box.append(h('p', { class: 'fine' }, 'Each number is a median on a 0 to 100 scale. A shift under 8 is treated as noise. This is a small sample of one person: a mirror, not a measurement.'));
+  return box;
+}
+
+function skyChart(app, now, rangeDays) {
+  const { state } = app;
+  const W = Math.max(280, Math.min(640, document.documentElement.clientWidth - 48));
+  const H = 300;
+  const pad = 16;
+  const yG = H - 58;
+  const t0 = now - rangeDays * DAY;
+  const x = t => pad + ((t - t0) / (now - t0)) * (W - 2 * pad);
+  const svg = s('svg', { class: 'chart', viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: 'group', 'aria-label': `Your sky over the last ${rangeDays} days` });
+  const defs = s('defs', {}, s('filter', { id: 'soft', x: '-10%', y: '-400%', width: '120%', height: '900%' }, s('feGaussianBlur', { stdDeviation: '8' })));
+  svg.append(defs);
+
+  // time axis
+  svg.append(s('line', { x1: pad, x2: W - pad, y1: yG, y2: yG, class: 'axis' }));
+  const ticks = [];
+  if (rangeDays <= 45) {
+    for (let d = 7; d < rangeDays; d += 7) ticks.push([now - d * DAY, shortDate(now - d * DAY, now)]);
+  } else {
+    const m = new Date(now); m.setDate(1); m.setHours(0, 0, 0, 0);
+    const every = rangeDays > 200 && W < 400 ? 2 : 1;
+    for (let i = 0; m.getTime() > t0; i++, m.setMonth(m.getMonth() - 1)) if (i % every === 0) ticks.push([m.getTime(), monthName(m.getTime())]);
+  }
+  for (const [t, label] of ticks) {
+    if (x(t) > W - pad - 44 || x(t) < pad + 6) continue;
+    svg.append(s('line', { x1: x(t), x2: x(t), y1: yG + 9, y2: yG + 15, class: 'axis' }),
+      s('text', { x: x(t), y: yG + 34, class: 'tick', 'text-anchor': 'middle' }, label));
+  }
+  svg.append(s('text', { x: W - pad, y: yG + 34, class: 'tick', 'text-anchor': 'end' }, 'now'));
+
+  // the ground: a band coloured by where you were, each time you checked in
+  const ground = groundPoints(state).filter(pt => pt.t >= t0);
+  if (ground.length >= 2) {
+    const a = x(ground[0].t), b = Math.max(x(ground.at(-1).t), a + 10);
+    const grad = s('linearGradient', { id: 'ground-band', gradientUnits: 'userSpaceOnUse', x1: a, x2: b, y1: 0, y2: 0 });
+    for (const pt of ground) grad.append(s('stop', { offset: ((x(pt.t) - a) / (b - a)).toFixed(4), 'stop-color': palette(pt).orb }));
+    defs.append(grad);
+    svg.append(s('rect', { x: a, y: yG - 9, width: b - a, height: 18, rx: 9, fill: 'url(#ground-band)', opacity: '0.6', filter: 'url(#soft)' }), // its glow
+      s('rect', { x: a, y: yG - 6, width: b - a, height: 12, rx: 6, fill: 'url(#ground-band)' }));
+  } else if (ground.length === 1) {
+    svg.append(s('circle', { cx: x(ground[0].t), cy: yG, r: 6, fill: palette(ground[0]).orb }));
+  }
+
+  // the bodies
+  const bodies = state.passages.filter(p => isBody(p) && p.startedAt >= t0).map(p => {
+    const pk = peak(p);
+    const w = pullOf(p);
+    const r = w.weighed ? 7 + 0.27 * w.pull : 6 + 0.1 * (w.peakFar ?? 0);
+    const rings = w.weighed ? Math.floor(w.pull / 30) : 0;
+    return { p, pk, w, r, rings, outer: r + rings * 5, x: x(p.startedAt), y: 0 };
+  }).sort((a, b) => a.x - b.x);
+
+  const placed = [];
+  for (const b of bodies) {
+    let y = yG - 24 - b.outer;
+    for (let i = 0; i < 40; i++) {
+      const hit = placed.find(o => Math.hypot(o.x - b.x, o.y - y) < o.outer + b.outer + 7);
+      if (!hit) break;
+      y = hit.y - hit.outer - b.outer - 9;
+    }
+    b.y = Math.max(b.outer + 22, y);
+    placed.push(b);
+  }
+
+  const labelled = new Set([...bodies].sort((a, b) => (b.w.pull ?? -1) - (a.w.pull ?? -1)).slice(0, 4).filter(b => b.w.weighed));
+  bodies.forEach((b, i) => {
+    const { p: stops } = orbStops(b.pk);
+    const g = s('a', { href: `#passage/${b.p.id}`, class: 'body', 'aria-label': `${title(b.p)}, ${shortDate(b.p.startedAt, now)}${b.w.weighed ? `, pull ${b.w.pull}` : ', not weighed yet'}` });
+    g.append(s('line', { x1: b.x, x2: b.x, y1: b.y + b.r, y2: yG - 8, class: 'stem' }));
+    defs.append(s('radialGradient', { id: `glow-${i}` },
+      s('stop', { offset: '0.3', 'stop-color': stops.orb, 'stop-opacity': b.w.weighed ? '0.4' : '0.16' }),
+      s('stop', { offset: '1', 'stop-color': stops.orb, 'stop-opacity': '0' })));
+    g.append(s('circle', { cx: b.x, cy: b.y, r: b.r * 2.3 + 8, fill: `url(#glow-${i})` }));
+    for (let k = 1; k <= b.rings; k++) {
+      g.append(s('circle', { cx: b.x, cy: b.y, r: b.r + k * 5, fill: 'none', stroke: css(stops.raw.orb, 0.42 - k * 0.1), 'stroke-width': 1 }));
+    }
+    if (b.w.weighed) {
+      const id = `body-${i}`;
+      const soft = orbStops(b.pk);
+      defs.append(s('radialGradient', { id, cx: '50%', cy: '44%', r: '56%' },
+        s('stop', { offset: '0', 'stop-color': soft.core }),
+        s('stop', { offset: (soft.hard * 0.6).toFixed(3), 'stop-color': soft.body }),
+        s('stop', { offset: Math.min(0.98, soft.hard * 0.98 + 0.02).toFixed(3), 'stop-color': soft.body }),
+        s('stop', { offset: '1', 'stop-color': soft.body, 'stop-opacity': soft.hard > 0.9 ? 1 : 0 })));
+      g.append(s('circle', { cx: b.x, cy: b.y, r: b.r, fill: `url(#${id})` }));
+    } else {
+      g.append(s('circle', { cx: b.x, cy: b.y, r: b.r, fill: css(stops.raw.orb, 0.16), stroke: css(stops.raw.orb, 0.85), 'stroke-width': 1, 'stroke-dasharray': '2.5 3' }));
+    }
+    g.append(s('circle', { cx: b.x, cy: b.y, r: Math.max(22, b.outer + 6), fill: 'transparent' }));
+    if (labelled.has(b)) {
+      const anchor = b.x < 70 ? 'start' : b.x > W - 70 ? 'end' : 'middle';
+      const tx = anchor === 'start' ? pad : anchor === 'end' ? W - pad : b.x;
+      g.append(s('text', { x: tx, y: b.y - b.outer - 8, class: 'body-name', 'text-anchor': anchor }, title(b.p)));
+    }
+    svg.append(g);
+  });
+
+  return h('div', { class: 'chart-wrap' }, svg);
+}
+
+// ---- Passage ------------------------------------------------------------
+
+const PHASE = { pulse: 'Check-in', before: 'Before', during: 'During', after: 'After', echo: 'Echo' };
+
+export function passageView(app, id) {
+  const { state } = app;
+  const now = app.now();
+  const p = state.passages.find(x => x.id === id);
+  const view = h('section', { class: 'view', 'aria-labelledby': 'passage-title' }, back('Sky', '#sky'), sampleBanner(app));
+  if (!p) {
+    view.append(h('h1', { id: 'passage-title' }, 'Gone'), h('p', {}, 'That passage is no longer here.'));
+    return view;
+  }
+  const mine = own(p);
+  const length = (p.endedAt ?? now) - p.startedAt;
+
+  // title, renamed in place
+  const nameInput = h('input', {
+    class: 'title-input', id: 'passage-title', value: p.name || '', placeholder: title(p), 'aria-label': 'Name',
+    maxlength: '60', autocomplete: 'off', enterkeyhint: 'done',
+    onchange: e => { namePassage(state, p.id, e.target.value); app.commit(); },
+    onkeydown: e => { if (e.key === 'Enter') e.target.blur(); },
+  });
+  view.append(nameInput,
+    h('p', { class: 'soft' }, [weekday(p.startedAt), mine.length > 1 ? span(length) : clock(p.startedAt), p.open ? 'open now' : null].filter(Boolean).join(' · ')));
+
+  // the arc: each check-in as its own orb, in order
+  if (mine.length) {
+    view.append(h('ol', { class: 'arc', 'aria-label': 'Check-ins in order' }, mine.map(pt =>
+      h('li', {}, h('span', { class: 'arc-orb' }, orb(pt, Math.round(26 + 0.5 * (pt.far ?? 0)))),
+        h('span', { class: 'arc-phase' }, PHASE[pt.phase]), h('span', { class: 'arc-time' }, clock(pt.t))))));
+  }
+
+  const shift = passageShift(p);
+  if (shift) {
+    const rows = DIMS.filter(d => shift.deltas[d] !== null);
+    view.append(h('h2', {}, 'Before and after'),
+      h('table', { class: 'shift' },
+        h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, ''), h('th', { scope: 'col' }, 'Before'), h('th', { scope: 'col' }, 'After'), h('th', { scope: 'col' }, 'Shift'))),
+        h('tbody', {}, rows.map(d => h('tr', {},
+          h('th', { scope: 'row' }, DIM_INFO[d].label, h('span', { class: 'th-note' }, ` ${DIM_INFO[d].low} to ${DIM_INFO[d].high}`)),
+          h('td', {}, shift.before[d]), h('td', {}, shift.after[d]), h('td', { class: 'delta' }, signed(shift.deltas[d])))))));
+  }
+
+  // echoes
+  view.append(h('h2', {}, 'Echoes'));
+  const schedule = echoSchedule(p, now);
+  if (p.open) {
+    view.append(h('p', {}, 'Echoes begin once you land.'),
+      h('p', {}, h('button', { class: 'btn', onclick: () => { landPassage(state, p.id, app.now()); app.commit(); } }, 'Land without a check-in')));
+  } else if (!schedule.length) {
+    view.append(h('p', {}, 'Orbit can ask you again after a day, a week, a month and three months, to see how much of this stays with you.'),
+      h('p', {}, h('button', { class: 'btn', onclick: () => { setEcho(state, p.id, true); app.commit(); } }, 'Ask me again later')));
+  } else {
+    view.append(h('ul', { class: 'echoes' }, schedule.map(e => {
+      const label = e.label[0].toUpperCase() + e.label.slice(1);
+      if (e.status === 'done') {
+        const pull = e.point.pull;
+        return h('li', { class: 'echo' }, h('span', { class: 'echo-orb' }, orb(e.point, Math.round(14 + 0.3 * (pull ?? 20)))),
+          h('span', { class: 'echo-text' }, h('span', {}, label),
+            h('span', { class: 'row-meta' }, pull === null ? `${describe(e.point).replace(/\.$/, '')} · pull not given` : `Pull ${pull}, ${wordFor('pull', pull)}`)));
+      }
+      const text = e.status === 'due' ? 'Waiting for you now' : e.status === 'waiting' ? `${shortDate(e.dueAt, now)}, ${inTime(e.dueAt, now)}` : 'Passed unanswered';
+      return h('li', { class: `echo echo-${e.status}` }, h('span', { class: 'echo-orb' }, h('span', { class: 'echo-dot' })),
+        h('span', { class: 'echo-text' }, h('span', {}, label), h('span', { class: 'row-meta' }, text)),
+        e.status === 'due' ? h('button', { class: 'btn btn-solid', onclick: () => app.answerEcho(p.id, e.key) }, 'Answer') : null);
+    })));
+    const waiting = schedule.filter(e => e.status === 'waiting');
+    if (waiting.length) {
+      view.append(h('p', {}, h('button', { class: 'btn', onclick: () => giveFile('orbit-echoes.ics', buildCalendar(waiting, { now: app.now() }), 'text/calendar') }, 'Add reminders to my calendar')),
+        h('p', { class: 'fine' }, 'The calendar entries say only that an echo is waiting. They never name this passage, because calendars sync.'));
+    }
+  }
+
+  // every check-in, with its words
+  view.append(h('h2', {}, 'Check-ins'),
+    h('ul', { class: 'points' }, [...p.points].sort((a, b) => a.t - b.t).map(pt => {
+      const extra = ['open', 'clear'].map(d => wordFor(d, pt[d])).filter(Boolean);
+      return h('li', { class: 'point' },
+        h('span', { class: 'point-orb' }, orb(pt, 28)),
+        h('div', { class: 'point-text' },
+          h('p', { class: 'point-when' }, `${PHASE[pt.phase]} · ${mine.length > 1 || pt.phase === 'echo' ? `${shortDate(pt.t, now)}, ` : ''}${clock(pt.t)}`),
+          h('p', {}, describe(pt), extra.length ? ` ${extra.join(', ')[0].toUpperCase()}${extra.join(', ').slice(1)}.` : ''),
+          pt.note ? h('p', { class: 'note' }, pt.note) : null,
+          confirmButton('Remove', 'Tap again to remove', () => { removePoint(state, p.id, pt.id); app.commit(); })));
+    })));
+
+  view.append(h('p', { class: 'danger-row' }, confirmButton('Delete this passage', 'Tap again to delete it for good', () => {
+    removePassage(state, p.id);
+    app.commit();
+    app.go('#sky');
+  })));
+  return view;
+}
+
+// A destructive action that needs two taps, with no dialog.
+function confirmButton(label, confirm, action) {
+  let armed = false, timer;
+  const b = h('button', { class: 'link quiet-link', type: 'button' }, label);
+  b.addEventListener('click', () => {
+    if (armed) { clearTimeout(timer); action(); return; }
+    armed = true;
+    b.textContent = confirm;
+    b.classList.add('armed');
+    timer = setTimeout(() => { armed = false; b.textContent = label; b.classList.remove('armed'); }, 4000);
+  });
+  return b;
+}
+
+// ---- Vault --------------------------------------------------------------
+
+export function vaultView(app) {
+  const { vault } = app;
+  const view = h('section', { class: 'view', 'aria-labelledby': 'vault-title' }, back('Field', '#'), sampleBanner(app),
+    h('h1', { id: 'vault-title' }, 'Vault'),
+    h('p', { class: 'lede' }, 'Everything you keep in Orbit stays on this device. There is no account, no server and no analytics, and this page is barred by its own security policy from opening any network connection.'));
+
+  if (vault.memoryOnly) view.append(h('p', { class: 'banner' }, 'This browser is not letting Orbit store anything (private browsing does this). Check-ins will vanish when you close the page.'));
+
+  // lock
+  view.append(h('h2', {}, 'Lock'));
+  if (!vault.canSeal) {
+    view.append(h('p', {}, 'Sealing needs a secure (https) page, so the lock and sealed backups are switched off here. Your check-ins still stay on this device.'));
+  } else if (!vault.sealed) {
+    const msg = h('p', { class: 'form-msg', role: 'status' });
+    const a = passInput('New passphrase', 'new-password');
+    const b = passInput('Again', 'new-password');
+    view.append(h('p', {}, 'Without a passphrase, your phone’s own lock is what protects this. With one, Orbit seals everything and asks for it each time it opens. There is no recovery if you forget it.'),
+      h('form', { class: 'form', onsubmit: async e => {
+        e.preventDefault();
+        if (a.input.value.length < 8) { msg.textContent = 'Use at least 8 characters. A short sentence works well.'; return; }
+        if (a.input.value !== b.input.value) { msg.textContent = 'The two do not match.'; return; }
+        msg.textContent = 'Sealing…';
+        await vault.setPassphrase(a.input.value);
+        app.toast('Sealed. Orbit will ask for the passphrase when it opens.');
+        app.render();
+      } }, a.el, b.el, h('button', { class: 'btn', type: 'submit' }, 'Seal with this passphrase'), msg));
+  } else {
+    view.append(h('p', {}, 'Sealed with your passphrase (AES-256, key stretched 600,000 times). Orbit asks for it each time it opens.'),
+      h('p', { class: 'btn-row' },
+        h('button', { class: 'btn', onclick: () => app.lock() }, 'Lock now'),
+        confirmButton('Remove the passphrase', 'Tap again to store unsealed', async () => { await vault.removePassphrase(); app.toast('Passphrase removed.'); app.render(); })));
+  }
+
+  // backup
+  view.append(h('h2', {}, 'Backup'),
+    h('p', {}, 'A phone can be lost, and a browser can clear a site’s data. A backup is one sealed file that you put wherever you trust.'));
+  if (vault.canSeal) {
+    const msg = h('p', { class: 'form-msg', role: 'status' });
+    const pass = passInput('Passphrase for this backup', 'new-password');
+    view.append(h('form', { class: 'form', onsubmit: async e => {
+      e.preventDefault();
+      if (pass.input.value.length < 8) { msg.textContent = 'Use at least 8 characters.'; return; }
+      msg.textContent = 'Sealing…';
+      const text = await vault.exportSealed(pass.input.value);
+      pass.input.value = '';
+      msg.textContent = '';
+      await giveFile(`orbit-${new Date(app.now()).toISOString().slice(0, 10)}.orbit`, text, 'application/json');
+    } }, pass.el, h('button', { class: 'btn', type: 'submit' }, 'Save a sealed backup'), msg));
+  }
+
+  // restore
+  const rmsg = h('p', { class: 'form-msg', role: 'status' });
+  const rpass = passInput('Passphrase of that backup', 'current-password');
+  rpass.el.hidden = true;
+  const open = h('button', { class: 'btn', type: 'submit', hidden: true }, 'Replace what is here with this backup');
+  let pending = null;
+  const file = h('input', { type: 'file', id: 'restore-file', class: 'file', accept: '.orbit,.json,application/json', onchange: async e => {
+    const f = e.target.files[0];
+    if (!f) return;
+    pending = await f.text();
+    let sealed = false;
+    try { sealed = JSON.parse(pending).orbit === 1; } catch { /* reported on submit */ }
+    rpass.el.hidden = !sealed;
+    open.hidden = false;
+    rmsg.textContent = `${f.name} is ready. Restoring replaces everything on this device.`;
+  } });
+  view.append(h('form', { class: 'form', onsubmit: async e => {
+    e.preventDefault();
+    if (!pending) return;
+    try {
+      await vault.importText(pending, rpass.input.value);
+      app.toast('Restored.');
+      app.commit();
+      app.go('#sky');
+    } catch (err) { rmsg.textContent = err.message; }
+  } }, h('label', { class: 'btn file-label', for: 'restore-file' }, 'Restore from a backup'), file, rpass.el, open, rmsg));
+
+  view.append(h('p', {}, h('button', { class: 'link', onclick: () => giveFile(`orbit-${new Date(app.now()).toISOString().slice(0, 10)}.json`, vault.exportReadable(), 'application/json') }, 'Save a readable copy instead'),
+    h('span', { class: 'fine' }, ' Plain text, not sealed. For your own analysis.')));
+
+  // on your phone
+  const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  if (!standalone) {
+    view.append(h('h2', {}, 'On your Home Screen'),
+      h('p', {}, 'In Safari, tap Share, then Add to Home Screen. Orbit then opens full screen, works with no signal, and keeps its data for as long as it stays installed.'));
+  }
+
+  // sound
+  view.append(h('h2', {}, 'Sound'),
+    h('p', {}, 'A soft score follows your hand while you hold, and rings out when you let go. It is made on this device as you move: there are no sound files, and nothing is downloaded.'),
+    h('button', { class: 'toggle', type: 'button', 'aria-pressed': String(app.soundOn), onclick: () => app.setSound(!app.soundOn) },
+      h('span', { class: 'toggle-mark' }), 'Play the score'),
+    h('p', { class: 'fine' }, 'It also goes quiet whenever your phone is on silent.'));
+
+  // what the numbers are
+  view.append(h('h2', {}, 'What Orbit records'),
+    h('table', { class: 'shift legend-table' }, h('tbody', {},
+      [...DIMS, 'pull'].map(d => h('tr', {}, h('th', { scope: 'row' }, DIM_INFO[d].label), h('td', {}, `${DIM_INFO[d].low} to ${DIM_INFO[d].high}`))))),
+    h('p', { class: 'fine' }, 'Each is a number from 0 to 100, with the time, and any name or words you add. A question you skip is stored as unanswered, never as a middle value.'));
+
+  // sample + erase
+  view.append(h('h2', {}, 'Start over'),
+    h('p', { class: 'btn-row' },
+      vault.demo ? null : h('button', { class: 'btn', onclick: () => app.enterDemo() }, 'Look around with sample data'),
+      confirmButton('Erase everything on this device', 'Tap again. This cannot be undone', async () => { await app.erase(); })));
+  return view;
+}
+
+function passInput(label, autocomplete) {
+  const input = h('input', { type: 'password', autocomplete, autocapitalize: 'off', spellcheck: 'false' });
+  return { input, el: h('label', { class: 'field-label' }, h('span', {}, label), input) };
+}
+
+// ---- Locked -------------------------------------------------------------
+
+export function lockedView(app) {
+  const msg = h('p', { class: 'form-msg', role: 'alert' });
+  const pass = passInput('Passphrase', 'current-password');
+  return h('section', { class: 'view view-locked', 'aria-labelledby': 'locked-title' },
+    h('h1', { id: 'locked-title' }, 'Sealed'),
+    h('p', { class: 'lede' }, 'Orbit is locked with your passphrase.'),
+    h('form', { class: 'form', onsubmit: async e => {
+      e.preventDefault();
+      msg.textContent = 'Opening…';
+      try { await app.unlock(pass.input.value); } catch (err) { msg.textContent = err.message; pass.input.select(); }
+    } }, pass.el, h('button', { class: 'btn btn-solid', type: 'submit' }, 'Open'), msg),
+    h('p', { class: 'fine' }, 'There is no recovery for a forgotten passphrase. You can restore a backup after erasing. ',
+      confirmButton('Erase and start again', 'Tap again. Everything sealed here is lost', async () => { await app.erase(); })));
+}

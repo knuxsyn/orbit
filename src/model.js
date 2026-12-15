@@ -1,0 +1,293 @@
+// Orbit's data, and every rule about it. Pure functions over one plain object:
+// no DOM, no storage, no clock of its own (callers pass `now`).
+//
+//   state   { v, createdAt, passages[] }
+//   passage { id, name, startedAt, endedAt, open, echo, points[] }
+//   point   { id, t, phase, echoKey, tone, charge, far, open, clear, pull, note }
+//
+// Every dimension is 0..100, or null when it was not answered. Null is never
+// replaced with a default: a skipped question must not look like a 50.
+
+export const DAY = 864e5;
+const HOUR = 36e5;
+
+export const DIMS = ['tone', 'charge', 'far', 'open', 'clear'];
+
+export const DIM_INFO = {
+  tone: { label: 'Tone', low: 'rough', high: 'radiant', more: 'Brighter', less: 'Rougher' },
+  charge: { label: 'Charge', low: 'still', high: 'electric', more: 'More charged', less: 'Stiller' },
+  far: { label: 'Far', low: 'ordinary', high: 'another world', more: 'Further out', less: 'Closer to ordinary' },
+  open: { label: 'Open', low: 'separate', high: 'boundless', more: 'More open', less: 'More separate' },
+  clear: { label: 'Clear', low: 'foggy', high: 'lucid', more: 'Clearer', less: 'Foggier' },
+  pull: { label: 'Pull', low: 'gone', high: 'still strong' },
+};
+
+export const ECHOES = [
+  { key: '1d', label: 'one day on', after: DAY, until: 3 * DAY },
+  { key: '1w', label: 'one week on', after: 7 * DAY, until: 14 * DAY },
+  { key: '1m', label: 'one month on', after: 30 * DAY, until: 50 * DAY },
+  { key: '3m', label: 'three months on', after: 90 * DAY, until: 150 * DAY },
+];
+
+const QUIET_CLOSE = 18 * HOUR; // an open passage closes itself after this much silence
+const GROUND_SIDE_MIN = 3; // fewest ground points on each side before a shift is spoken
+const GROUND_SIDE_MAX = 7;
+const VALUE_KEYS = [...DIMS, 'pull'];
+
+let counter = 0;
+function newId() {
+  if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
+  counter += 1;
+  return `${Date.now().toString(36)}-${counter}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function clampValue(v) {
+  if (v === null || v === undefined || Number.isNaN(v)) return null;
+  return Math.max(0, Math.min(100, Math.round(v)));
+}
+
+export function emptyState(now) {
+  return { v: 1, createdAt: now, passages: [] };
+}
+
+export function findPassage(state, id) {
+  return state.passages.find(p => p.id === id) || null;
+}
+
+export function openPassage(state) {
+  return state.passages.find(p => p.open) || null;
+}
+
+function makePoint(dims, now, phase, echoKey = null) {
+  const pt = { id: newId(), t: now, phase, echoKey };
+  for (const k of VALUE_KEYS) pt[k] = clampValue(dims[k]);
+  pt.note = null;
+  return pt;
+}
+
+// Record one check-in. It answers an echo, joins the open passage, or stands
+// alone as a closed one-point passage.
+export function addPoint(state, { dims, now, echoOf = null }) {
+  if (echoOf) {
+    const p = findPassage(state, echoOf.passageId);
+    if (p) {
+      const pt = makePoint(dims, now, 'echo', echoOf.key);
+      p.points.push(pt);
+      return { passageId: p.id, pointId: pt.id };
+    }
+  }
+  const open = openPassage(state);
+  if (open) {
+    const pt = makePoint(dims, now, 'during');
+    open.points.push(pt);
+    return { passageId: open.id, pointId: pt.id };
+  }
+  const pt = makePoint(dims, now, 'pulse');
+  const p = { id: newId(), name: null, startedAt: now, endedAt: now, open: false, echo: false, points: [pt] };
+  state.passages.push(p);
+  return { passageId: p.id, pointId: pt.id };
+}
+
+export function updatePoint(state, passageId, pointId, patch) {
+  const pt = findPassage(state, passageId)?.points.find(x => x.id === pointId);
+  if (!pt) return;
+  for (const k of VALUE_KEYS) if (k in patch) pt[k] = clampValue(patch[k]);
+  if ('note' in patch) {
+    const note = (patch.note || '').trim().slice(0, 2000);
+    pt.note = note || null;
+  }
+}
+
+export function removePoint(state, passageId, pointId) {
+  const p = findPassage(state, passageId);
+  if (!p) return;
+  p.points = p.points.filter(x => x.id !== pointId);
+  if (!p.points.length) removePassage(state, passageId);
+}
+
+export function removePassage(state, passageId) {
+  state.passages = state.passages.filter(p => p.id !== passageId);
+}
+
+export function namePassage(state, passageId, name) {
+  const p = findPassage(state, passageId);
+  if (!p) return;
+  const clean = (name || '').trim().slice(0, 60);
+  p.name = clean || null;
+}
+
+export function setEcho(state, passageId, on) {
+  const p = findPassage(state, passageId);
+  if (p) p.echo = Boolean(on);
+}
+
+const ownPoints = p => p.points.filter(pt => pt.phase !== 'echo');
+
+// "I'm about to begin something": the check-in just made becomes the Before.
+export function beginPassage(state, passageId) {
+  const p = findPassage(state, passageId);
+  if (!p) return;
+  const already = openPassage(state);
+  if (already && already.id !== p.id) landPassage(state, already.id, p.startedAt);
+  p.open = true;
+  p.endedAt = null;
+  const first = ownPoints(p)[0];
+  if (first) first.phase = 'before';
+}
+
+export function landPassage(state, passageId, now) {
+  const p = findPassage(state, passageId);
+  if (!p) return;
+  const own = ownPoints(p);
+  if (own.length > 1) own.at(-1).phase = 'after';
+  p.open = false;
+  p.endedAt = now;
+  p.echo = true;
+}
+
+export function autoClose(state, now) {
+  const p = openPassage(state);
+  if (!p) return false;
+  const own = ownPoints(p);
+  const last = own.at(-1);
+  if (!last || now - last.t <= QUIET_CLOSE) return false;
+  if (own.length > 1) last.phase = 'after';
+  p.open = false;
+  p.endedAt = last.t;
+  p.echo = true;
+  return true;
+}
+
+export function echoSchedule(passage, now) {
+  if (!passage.echo) return [];
+  const anchor = passage.endedAt ?? ownPoints(passage).at(-1)?.t ?? passage.startedAt;
+  return ECHOES.map(e => {
+    const point = passage.points.find(pt => pt.phase === 'echo' && pt.echoKey === e.key) || null;
+    const dueAt = anchor + e.after;
+    const endAt = anchor + e.until;
+    const status = point ? 'done' : now < dueAt ? 'waiting' : now < endAt ? 'due' : 'passed';
+    return { key: e.key, label: e.label, dueAt, endAt, point, status };
+  });
+}
+
+export function dueEchoes(state, now) {
+  const due = [];
+  for (const passage of state.passages) {
+    for (const e of echoSchedule(passage, now)) {
+      if (e.status === 'due') due.push({ passage, key: e.key, label: e.label, dueAt: e.dueAt });
+    }
+  }
+  return due.sort((a, b) => a.dueAt - b.dueAt);
+}
+
+// How much an experience still weighs. Only an answered echo can say; until
+// then the passage is "unweighed" and shows only how far out it went.
+export function pullOf(passage) {
+  const fars = ownPoints(passage).map(pt => pt.far).filter(v => v !== null);
+  const peakFar = fars.length ? Math.max(...fars) : null;
+  const echoes = passage.points.filter(pt => pt.phase === 'echo' && pt.pull !== null).sort((a, b) => a.t - b.t);
+  if (!echoes.length) return { weighed: false, pull: null, peakFar };
+  return { weighed: true, pull: echoes.at(-1).pull, peakFar };
+}
+
+export function passageShift(passage) {
+  const own = ownPoints(passage);
+  if (own.length < 2) return null;
+  const before = own.find(pt => pt.phase === 'before') || own[0];
+  const after = own.at(-1);
+  if (before === after) return null;
+  const deltas = {};
+  for (const k of DIMS) deltas[k] = before[k] === null || after[k] === null ? null : after[k] - before[k];
+  return { before, after, deltas };
+}
+
+export function median(values) {
+  const v = values.filter(x => x !== null && x !== undefined).sort((a, b) => a - b);
+  if (!v.length) return null;
+  const mid = v.length >> 1;
+  return v.length % 2 ? v[mid] : (v[mid - 1] + v[mid]) / 2;
+}
+
+// The ground is where you are when nothing special is happening: unnamed
+// check-ins, the Before of a passage, and echoes. Named moments are weather.
+export function groundPoints(state) {
+  const pts = [];
+  for (const p of state.passages) {
+    for (const pt of p.points) {
+      if ((pt.phase === 'pulse' && p.name === null) || pt.phase === 'before' || pt.phase === 'echo') pts.push(pt);
+    }
+  }
+  return pts.sort((a, b) => a.t - b.t);
+}
+
+// Has the ground moved? Within a period (all time by default), compare the
+// median of the earliest ground points with the median of the latest ones.
+// Says nothing on thin data.
+export function groundShift(state, { from = -Infinity, to = Infinity } = {}) {
+  const pts = groundPoints(state).filter(pt => pt.t >= from && pt.t <= to);
+  const count = pts.length;
+  const k = Math.min(GROUND_SIDE_MAX, Math.floor(count / 2));
+  if (k < GROUND_SIDE_MIN) return { enough: false, need: GROUND_SIDE_MIN * 2 - count, count };
+  const earlier = pts.slice(0, k);
+  const recent = pts.slice(count - k);
+  const now = {}, then = {}, deltas = {};
+  for (const dim of DIMS) {
+    const a = earlier.map(pt => pt[dim]).filter(v => v !== null);
+    const b = recent.map(pt => pt[dim]).filter(v => v !== null);
+    then[dim] = a.length >= 2 ? median(a) : null;
+    now[dim] = b.length >= 2 ? median(b) : null;
+    deltas[dim] = then[dim] === null || now[dim] === null ? null : Math.round(now[dim] - then[dim]);
+  }
+  return { enough: true, need: 0, count, k, now, then, deltas, from: earlier[0].t, since: earlier.at(-1).t, recentFrom: recent[0].t };
+}
+
+export function recentNames(state, limit = 8) {
+  const seen = new Set();
+  const names = [];
+  for (const p of [...state.passages].sort((a, b) => b.startedAt - a.startedAt)) {
+    if (!p.name) continue;
+    const key = p.name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    names.push(p.name);
+    if (names.length >= limit) break;
+  }
+  return names;
+}
+
+export function lastPoint(state) {
+  let best = null;
+  for (const p of state.passages) for (const pt of p.points) if (!best || pt.t > best.t) best = pt;
+  return best;
+}
+
+const bucket = v => Math.min(4, Math.floor(v / 20));
+export const WORDS = {
+  tone: ['rough', 'uneasy', 'even', 'good', 'radiant'],
+  charge: ['still', 'calm', 'awake', 'charged', 'electric'],
+  far: ['close to ordinary', 'a little way out', 'well out', 'far out', 'in another world'],
+  open: ['separate', 'guarded', 'porous', 'open', 'boundless'],
+  clear: ['foggy', 'hazy', 'plain', 'clear', 'lucid'],
+  pull: ['gone quiet', 'faint', 'present', 'strong', 'still reshaping things'],
+};
+
+export function wordFor(dim, value) {
+  return value === null || value === undefined ? null : WORDS[dim][bucket(value)];
+}
+
+// One plain sentence for a check-in: "Good and calm, a little way out."
+export function describe(dims) {
+  const tone = wordFor('tone', dims.tone ?? 50);
+  const charge = wordFor('charge', dims.charge ?? 50);
+  const far = wordFor('far', dims.far ?? 0);
+  return `${tone[0].toUpperCase()}${tone.slice(1)} and ${charge}, ${far}.`;
+}
+
+// Validate something read from storage or a backup file.
+export function migrate(obj) {
+  const ok = obj && typeof obj === 'object' && obj.v === 1 && Array.isArray(obj.passages)
+    && obj.passages.every(p => p && typeof p.id === 'string' && Array.isArray(p.points)
+      && p.points.every(pt => pt && typeof pt.t === 'number' && typeof pt.phase === 'string'));
+  if (!ok) throw new Error('This is not an Orbit file.');
+  return obj;
+}

@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Orbit</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="A private place to check in with yourself. Everything stays on this device.">
+<!-- The whole privacy promise, enforced by the browser: scripts and styles only
+     from this app's own files, and no network connections of any kind. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; manifest-src 'self'; worker-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" id="theme-color" content="#00050c">
+<meta name="color-scheme" content="dark">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Orbit">
+<meta name="format-detection" content="telephone=no">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-180.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<canvas id="field" tabindex="0" role="application"
+  aria-label="The field. Hold and slide to check in: left is rough, right is radiant, up is electric, down is still, and holding longer means further from ordinary. With a keyboard, arrows place it, plus and minus set how far, Enter keeps it."></canvas>
+
+<div id="home">
+  <header id="top">
+    <h1 id="now-line">Orbit</h1>
+    <p id="now-sub"></p>
+    <button id="top-action" class="link" type="button" hidden></button>
+  </header>
+  <span class="edge edge-left" aria-hidden="true">rough</span>
+  <span class="edge edge-right" aria-hidden="true">radiant</span>
+  <span class="edge edge-top" aria-hidden="true">electric</span>
+  <span class="edge edge-bottom" aria-hidden="true">still</span>
+  <button id="echo-line" class="btn echo-call" type="button" hidden></button>
+  <nav id="nav" aria-label="Orbit">
+    <a href="#sky">Sky</a>
+    <a href="#vault">Vault</a>
+  </nav>
+</div>
+
+<div id="sheet-host"></div>
+<main id="panel" hidden></main>
+<p id="toast" role="status" aria-live="polite"></p>
+
+<noscript><p class="noscript">Orbit runs entirely on this device and needs JavaScript to do it.</p></noscript>
+<script type="module" src="src/app.js"></script>
+</body>
+</html>
