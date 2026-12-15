@@ -3,8 +3,8 @@
 // fresh DOM tree; the app re-renders the open view whenever data changes.
 
 import {
-  DIMS, DIM_INFO, DAY, echoSchedule, groundPoints, groundShift, passageShift, pullOf, wordFor, describe,
-  namePassage, removePassage, removePoint, setEcho, landPassage,
+  DIMS, DIM_INFO, DAY, ECHOES, echoSchedule, groundPoints, groundShift, passageShift, pullOf, wordFor, describe,
+  namePassage, removePassage, removePoint, setEcho, timelapseOf,
 } from './model.js';
 import { palette, css } from './color.js';
 import { buildCalendar } from './ics.js';
@@ -60,6 +60,9 @@ export function skyView(app) {
       }, label))),
     skyChart(app, now, range),
     h('p', { class: 'legend' }, 'The band is your ground. Each body is something you named: bigger means it is still pulling on you, a dashed outline means it has not been weighed by an echo yet.'),
+    timelapseOf(state, { from: now - range * DAY, to: now }).length > 1
+      ? h('p', { class: 'watch' }, h('button', { class: 'btn', onclick: () => app.playSky() }, range === 365 ? 'Watch this year move' : `Watch these ${range} days move`))
+      : null,
     groundSection(state, now, range),
     h('h2', {}, 'Passages'),
     bodies.length
@@ -221,6 +224,21 @@ function skyChart(app, now, rangeDays) {
 // ---- Passage ------------------------------------------------------------
 
 const PHASE = { pulse: 'Check-in', before: 'Before', during: 'During', after: 'After', echo: 'Echo' };
+const capital = text => text[0].toUpperCase() + text.slice(1);
+
+// The line under the orb's description while a replay passes through a
+// check-in. Inside one passage it says where in the passage this is; across a
+// stretch of time it says what it belonged to and when.
+export function stepWords({ pt, passage }, { within = false, now = pt.t } = {}) {
+  const echo = pt.phase === 'echo' ? ECHOES.find(e => e.key === pt.echoKey)?.label || 'later' : null;
+  if (within) {
+    if (echo) return `${capital(echo)}.`;
+    const first = own(passage)[0];
+    return pt === first || pt.phase === 'pulse' ? `${PHASE[pt.phase]}, ${clock(pt.t)}.` : `${PHASE[pt.phase]}, ${span(pt.t - first.t)} in.`;
+  }
+  const what = echo ? `${title(passage)}, ${echo}` : title(passage);
+  return `${what} · ${shortDate(pt.t, now)}`;
+}
 
 export function passageView(app, id) {
   const { state } = app;
@@ -251,6 +269,9 @@ export function passageView(app, id) {
       h('li', {}, h('span', { class: 'arc-orb' }, orb(pt, Math.round(26 + 0.5 * (pt.far ?? 0)))),
         h('span', { class: 'arc-phase' }, PHASE[pt.phase]), h('span', { class: 'arc-time' }, clock(pt.t))))));
   }
+  if (p.points.length > 1) {
+    view.append(h('p', { class: 'watch' }, h('button', { class: 'btn', onclick: () => app.playPassage(p.id) }, 'Watch it move')));
+  }
 
   const shift = passageShift(p);
   if (shift) {
@@ -268,7 +289,7 @@ export function passageView(app, id) {
   const schedule = echoSchedule(p, now);
   if (p.open) {
     view.append(h('p', {}, 'Echoes begin once you land.'),
-      h('p', {}, h('button', { class: 'btn', onclick: () => { landPassage(state, p.id, app.now()); app.commit(); } }, 'Land without a check-in')));
+      h('p', {}, h('button', { class: 'btn', onclick: () => app.land(p.id, { watch: false }) }, 'Land without a check-in')));
   } else if (!schedule.length) {
     view.append(h('p', {}, 'Orbit can ask you again after a day, a week, a month and three months, to see how much of this stays with you.'),
       h('p', {}, h('button', { class: 'btn', onclick: () => { setEcho(state, p.id, true); app.commit(); } }, 'Ask me again later')));

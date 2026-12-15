@@ -2,6 +2,7 @@
 
 import {
   addPoint, autoClose, dueEchoes, lastPoint, openPassage, landPassage, findPassage, describe,
+  threadOf, replayOf, timelapseOf, DAY,
 } from './model.js';
 import { palette } from './color.js';
 import { Vault, askToPersist } from './store.js';
@@ -9,7 +10,7 @@ import { Field } from './field.js';
 import { Score } from './sound.js';
 import { voiceFor } from './tuning.js';
 import { keptSheet } from './sheet.js';
-import { skyView, passageView, vaultView, lockedView } from './views.js';
+import { skyView, passageView, vaultView, lockedView, stepWords } from './views.js';
 import { sampleState } from './demo.js';
 import { ago, span } from './ui.js';
 
@@ -24,7 +25,7 @@ const app = {
   vault: new Vault(),
   field: null,
   score: new Score(),
-  ui: { range: 90, echo: null, sheet: false, holding: false },
+  ui: { range: 90, echo: null, sheet: false, holding: false, replay: null },
   get state() { return this.vault.state; },
   now: () => Date.now(),
 
@@ -46,8 +47,15 @@ const app = {
   // data changed: persist, then redraw everything that shows it
   commit() {
     this.saveSoon();
-    this.field.setRest(lastPoint(this.state));
+    this.showRest();
     this.render();
+  },
+
+  // what the field shows at rest: the last check-in, and the thread leading to it
+  showRest() {
+    const state = this.vault.locked ? null : this.state;
+    this.field.setRest(state ? lastPoint(state) : null);
+    this.field.setThread(state ? threadOf(state) : []);
   },
 
   toast(text) {
@@ -112,6 +120,49 @@ const app = {
     this.render();
   },
 
+  // ---- the trajectory ---------------------------------------------------
+
+  // Replay a run of check-ins on the field: the orb travels through them,
+  // changing as it goes, and the words at the top follow. The view that was
+  // up waits underneath. Any touch stops it.
+  replay(steps, { voice = null, seconds = 14, words }) {
+    if (steps.length < 2 || this.ui.replay || this.ui.sheet) return;
+    this.ui.replay = { steps, i: 0, words };
+    this.render();
+    this.score.setVoice(voice);
+    this.score.begin(steps[0].pt);
+    this.field.play(steps.map(step => step.pt), {
+      seconds,
+      onStep: i => { this.ui.replay.i = i; this.home(); },
+      onLive: dims => { this.theme(dims); this.score.follow(dims); },
+      onDone: finished => {
+        if (finished) this.score.resolve(steps.at(-1).pt); else this.score.hush();
+        this.ui.replay = null;
+        this.render();
+      },
+    });
+  },
+
+  playPassage(id) {
+    const passage = findPassage(this.state, id);
+    if (passage) this.replay(replayOf(passage), { voice: voiceFor(passage.kind), words: step => stepWords(step, { within: true }) });
+  },
+
+  // the time range chosen in Sky, as one journey
+  playSky() {
+    const now = this.now();
+    const steps = timelapseOf(this.state, { from: now - this.ui.range * DAY, to: now });
+    this.replay(steps, { seconds: Math.max(10, Math.min(30, steps.length * 0.9)), words: step => stepWords(step, { now }) });
+  },
+
+  // Landing closes the passage, and shows once where it went.
+  land(passageId, { watch = true } = {}) {
+    landPassage(this.state, passageId, this.now());
+    if (this.ui.sheet) this.closeSheet('Landed. The first echo comes tomorrow.');
+    else { this.commit(); this.toast('Landed. The first echo comes tomorrow.'); }
+    if (watch && !this.field.reduced) this.playPassage(passageId);
+  },
+
   // ---- vault doors -------------------------------------------------------
 
   async unlock(passphrase) {
@@ -121,7 +172,7 @@ const app = {
 
   lock() {
     this.vault.lock();
-    this.field.setRest(null);
+    this.showRest();
     this.render();
   },
 
@@ -129,7 +180,7 @@ const app = {
     if (this.vault.demo) this.vault.leaveDemo();
     await this.vault.erase(this.now());
     this.ui.echo = null;
-    this.field.setRest(null);
+    this.showRest();
     this.toast('Erased. This device holds nothing of yours now.');
     this.go('#');
   },
@@ -137,14 +188,14 @@ const app = {
   enterDemo() {
     this.vault.enterDemo(sampleState(this.now()));
     this.ui.echo = null;
-    this.field.setRest(lastPoint(this.state));
+    this.showRest();
     this.go('#sky');
   },
 
   leaveDemo() {
     this.vault.leaveDemo();
     this.ui.echo = null;
-    this.field.setRest(lastPoint(this.state));
+    this.showRest();
     this.go('#');
   },
 
@@ -163,9 +214,15 @@ const app = {
     const r = this.route();
     const same = this.shown === `${r.view}:${r.id || ''}`;
     const scroll = el.panel.scrollTop;
+    const replaying = Boolean(this.ui.replay);
     this.shown = `${r.view}:${r.id || ''}`;
 
-    if (r.view === 'field') {
+    // During a replay the view underneath is left as it is, out of sight.
+    el.panel.classList.toggle('under', replaying);
+    el.panel.inert = replaying;
+    if (replaying) {
+      // nothing to redraw
+    } else if (r.view === 'field') {
       el.panel.hidden = true;
       el.panel.replaceChildren();
     } else {
@@ -176,11 +233,11 @@ const app = {
       el.panel.hidden = false;
       el.panel.scrollTop = same ? scroll : 0;
     }
-    const onField = r.view === 'field';
+    const onField = r.view === 'field' || replaying;
     el.home.inert = !onField;
     el.home.classList.toggle('away', !onField);
     this.field.setVeil(!onField);
-    this.field.enabled = onField && !this.ui.sheet;
+    this.field.enabled = onField && !this.ui.sheet && !replaying;
     this.score.setEnabled(this.soundOn);
     this.home();
   },
@@ -189,9 +246,23 @@ const app = {
   home() {
     const state = this.state;
     const cls = el.home.classList;
+    const replay = this.ui.replay;
     cls.toggle('has-sheet', this.ui.sheet);
     cls.toggle('holding', this.ui.holding);
+    cls.toggle('replaying', Boolean(replay));
     if (!state || this.ui.holding) return;
+
+    if (replay) {
+      const step = replay.steps[replay.i];
+      this.theme(step.pt);
+      el.line.textContent = describe(step.pt);
+      el.sub.textContent = replay.words(step);
+      el.action.hidden = false;
+      el.action.textContent = 'Stop';
+      el.action.onclick = () => this.field.stop();
+      el.echo.hidden = true;
+      return;
+    }
 
     const now = this.now();
     const last = lastPoint(state);
@@ -208,7 +279,7 @@ const app = {
     } else if (open) {
       line = `In ${open.name || 'a passage'}.`;
       sub = `${span(now - open.startedAt)} in. Hold whenever something shifts.`.replace(/^./, c => c.toUpperCase());
-      action = ['Land', () => { landPassage(state, open.id, this.now()); this.commit(); this.toast('Landed. The first echo comes tomorrow.'); }];
+      action = ['Land', () => this.land(open.id)];
     } else if (last) {
       line = describe(last);
       sub = `${ago(last.t, now)[0].toUpperCase()}${ago(last.t, now).slice(1)}.${state.passages.length < 6 ? ' Hold anywhere to check in.' : ''}`;
@@ -246,7 +317,7 @@ const app = {
 
   begin() {
     if (autoClose(this.state, this.now())) this.saveSoon();
-    this.field.setRest(lastPoint(this.state));
+    this.showRest();
     this.render();
   },
 
@@ -269,9 +340,9 @@ const app = {
     });
     this.measure();
     addEventListener('resize', () => this.measure());
-    addEventListener('hashchange', () => this.render());
+    addEventListener('hashchange', () => { this.field.stop(); this.render(); });
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden) { this.save(); this.score.rest(); }
+      if (document.hidden) { this.field.stop(); this.save(); this.score.rest(); }
       else if (this.state && !this.ui.sheet && !this.ui.holding) this.begin();
     });
     addEventListener('pagehide', () => this.save());
@@ -287,7 +358,7 @@ const app = {
     const cs = getComputedStyle(el.home);
     this.field.insets = { top: parseFloat(cs.paddingTop) + 176, bottom: parseFloat(cs.paddingBottom) + 96, side: 30 };
     this.field.resize();
-    if (this.state) this.field.setRest(lastPoint(this.state));
+    if (this.state) this.showRest();
   },
 };
 

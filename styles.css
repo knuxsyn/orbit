@@ -117,6 +117,7 @@ a { color: inherit; text-underline-offset: 0.22em; text-decoration-thickness: 1p
 .edge-bottom { left: 50%; translate: -50% 0; bottom: calc(var(--safe-b) + 84px); }
 #home.fresh .edge { opacity: 0.8; }
 #home.holding .edge { opacity: 1; }
+#home.replaying .edge { opacity: 0.8; } /* a replay moves along the same four directions */
 
 #nav {
   position: absolute;
@@ -151,6 +152,7 @@ a { color: inherit; text-underline-offset: 0.22em; text-decoration-thickness: 1p
 }
 
 #home.holding #nav, #home.holding .echo-call,
+#home.replaying #nav, #home.replaying .echo-call,
 #home.has-sheet #nav, #home.has-sheet .echo-call, #home.has-sheet #top, #home.has-sheet .edge {
   opacity: 0;
   pointer-events: none;
@@ -361,6 +363,8 @@ textarea { resize: none; overflow: hidden; field-sizing: content; }
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
 }
+#panel.under { visibility: hidden; } /* a replay is on the field; this view waits, keeping its place */
+.watch { margin-top: 18px; }
 .view {
   width: min(100%, 640px);
   margin: 0 auto;

@@ -13,6 +13,10 @@
 //   reach = open, grain in the air = (lack of) clear, rings = the well it
 //   sits in. The world around it carries no data; it only answers: the
 //   further from ordinary you are, the more of the night you light.
+//
+// The trajectory is drawn here too. At rest a thread joins the last few
+// check-ins, each node in its own colour. In a replay the orb travels the
+// thread point to point, becoming each check-in in turn.
 
 import { palette, css } from './color.js';
 import { World } from './world.js';
@@ -22,6 +26,7 @@ const FAR_MS = 5000; // resting this long after forming reaches "another world"
 const REST = { tone: 50, charge: 35, far: 15, open: 35, clear: 70 };
 const TAU = Math.PI * 2;
 const FILAMENTS = 60;
+const TAIL = 12; // how many check-ins a replay leaves drawn behind the orb
 
 const lerp = (a, b, k) => a + (b - a) * k;
 const clamp = (v, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v));
@@ -69,7 +74,7 @@ export class Field {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     this.handlers = { onStart, onLive, onRelease, onTooShort };
-    this.mode = 'idle'; // idle | held | kept
+    this.mode = 'idle'; // idle | held | kept | play
     this.enabled = true;
     this.insets = { top: 96, bottom: 104, side: 30 };
     this.reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -80,6 +85,8 @@ export class Field {
     this.cur = { ...this.target };
     this.restAt = { x: 0.5, y: 0.5 };
     this.hold = null;
+    this.thread = []; // the recent check-ins, oldest first
+    this.playing = null; // a replay in progress
 
     this.world = new World();
     this.grain = makeGrain();
@@ -170,6 +177,42 @@ export class Field {
     this.wake();
   }
 
+  // The thread: the check-ins to join up at rest, oldest first. The app chooses them.
+  setThread(points) {
+    this.thread = (points || []).map(node);
+    this.wake();
+  }
+
+  // Replay: the orb travels through these check-ins in order. `onStep(i)` is
+  // called on arriving at each, `onLive(dims)` as it changes on the way, and
+  // `onDone(finished)` at the end or when it is stopped by a touch.
+  play(points, { seconds = 14, onStep, onLive, onDone } = {}) {
+    if (this.mode === 'held') this.cancel();
+    const pts = (points || []).map(node);
+    if (pts.length < 2) return false;
+    // A beat at each check-in and a glide between; quicker when there are many.
+    const k = Math.min(1, seconds / (pts.length * 0.9 + (pts.length - 1) * 1.6));
+    // With motion reduced the orb steps from one to the next, so each one waits longer.
+    const dwell = this.reduced ? Math.max(1, 2.2 * k) : Math.max(0.22, 0.9 * k);
+    this.playing = { pts, i: 0, t: 0, e: 0, moving: false, dwell, travel: Math.max(0.3, 1.6 * k), onStep, onLive, onDone };
+    this.mode = 'play';
+    const at = this.place(pts[0]);
+    Object.assign(this.target, clean(pts[0]), { x: at.x, y: at.y, presence: 1 });
+    Object.assign(this.cur, { x: at.x, y: at.y });
+    onStep?.(0);
+    this.wake();
+    return true;
+  }
+
+  stop() {
+    const play = this.playing;
+    if (!play) return;
+    this.playing = null;
+    this.mode = 'idle';
+    this.settle();
+    play.onDone?.(false);
+  }
+
   settle() {
     const r = this.rest;
     Object.assign(this.target, r || REST, { x: this.restAt.x, y: this.restAt.y, presence: r ? 0.72 : 0.3 });
@@ -199,6 +242,7 @@ export class Field {
   }
 
   down(e) {
+    if (this.mode === 'play') { e.preventDefault(); this.stop(); return; } // any touch ends a replay
     if (!this.enabled || this.mode !== 'idle' || !e.isPrimary) return;
     e.preventDefault();
     try { this.canvas.setPointerCapture(e.pointerId); } catch { /* not capturable; moves still arrive */ }
@@ -258,6 +302,7 @@ export class Field {
 
   // Keyboard: arrows place, + and - set how far, Enter keeps.
   key(e) {
+    if (this.mode === 'play') { if (e.key === 'Escape' || e.key === 'Enter') this.stop(); return; }
     if (!this.enabled || (this.mode !== 'idle' && this.mode !== 'held')) return;
     const step = { ArrowLeft: ['tone', -5], ArrowRight: ['tone', 5], ArrowUp: ['charge', 5], ArrowDown: ['charge', -5], '+': ['far', 5], '=': ['far', 5], '-': ['far', -5] }[e.key];
     if (!step && e.key !== 'Enter' && e.key !== 'Escape') return;
@@ -331,6 +376,48 @@ export class Field {
       this.handlers.onLive?.({ tone: hold.tone, charge: hold.charge, far: hold.far }, hold.formed);
     }
 
+    // A replay: wait a beat at each check-in, then glide along the thread to the next.
+    const play = this.playing;
+    let landed = null;
+    if (play) {
+      play.t += dt;
+      const a = play.pts[play.i], b = play.pts[play.i + 1];
+      if (!play.moving && play.t >= play.dwell) {
+        if (b) { play.moving = true; play.t = 0; } else landed = play;
+      }
+      if (play.moving) {
+        const k = still ? 1 : clamp(play.t / play.travel);
+        const e = k * k * (3 - 2 * k);
+        const pa = this.spot(a), pb = this.spot(b), c = bow(pa, pb);
+        const x = (1 - e) ** 2 * pa.x + 2 * (1 - e) * e * c.x + e * e * pb.x;
+        const y = (1 - e) ** 2 * pa.y + 2 * (1 - e) * e * c.y + e * e * pb.y;
+        for (const key of ['tone', 'charge', 'far', 'open', 'clear']) target[key] = lerp(a[key], b[key], e);
+        target.x = cur.x = x / w;
+        target.y = cur.y = y / h;
+        play.e = e;
+        if (k >= 1) {
+          play.i += 1;
+          play.moving = false;
+          play.t = 0;
+          play.e = 0;
+          if (!still) world.pulse(x, y, 0.4, 300, 70);
+          play.onStep?.(play.i);
+        }
+        play.onLive?.({ tone: target.tone, charge: target.charge, far: target.far });
+      }
+    }
+    if (landed) {
+      // The end of a replay is a small letting go.
+      this.playing = null;
+      this.mode = 'idle';
+      if (!still) {
+        this.bloom = 0.8;
+        world.pulse(cur.x * w, cur.y * h, 0.8, 520, 150);
+      }
+      this.settle();
+      queueMicrotask(() => landed.onDone?.(true));
+    }
+
     // Ease. Position follows the finger tightly; everything else breathes in.
     const fast = 1 - Math.exp(-ms / (hold ? 40 : 320));
     const slow = 1 - Math.exp(-ms / 260);
@@ -343,7 +430,7 @@ export class Field {
       if (Math.abs(target[k] - cur[k]) > 0.05 * (k === 'presence' || k === 'veil' ? 0.02 : 1)) moving = true;
       cur[k] = lerp(cur[k], target[k], slow);
     }
-    const answer = hold ? 1 : this.mode === 'kept' ? 0.5 : 0;
+    const answer = hold ? 1 : play ? 0.8 : this.mode === 'kept' ? 0.5 : 0;
     if (Math.abs(answer - this.heldK) > 0.01) moving = true;
     this.heldK = lerp(this.heldK, answer, 1 - Math.exp(-ms / (hold ? 520 : 900)));
     this.words = lerp(this.words, this.mode === 'kept' ? 0 : 1, slow);
@@ -361,13 +448,13 @@ export class Field {
       x: cur.x * w, y: cur.y * h, R, charge,
       presence: cur.presence * (1 - cur.veil), // behind another view the orb withdraws
       held: this.heldK,
-      gather: hold ? this.heldK : 0,
+      gather: hold || play ? this.heldK : 0,
       reach: R * 1.4 + unit * (0.1 + (0.14 + 0.9 * far) * this.heldK),
     };
 
     // The world's own pulse: a heartbeat while you hold, a slow ripple at rest.
     if (!still && orb.presence > 0.05) {
-      if (hold?.formed) {
+      if (hold?.formed || this.playing) {
         this.beat -= dt;
         if (this.beat <= 0) {
           this.beat = 1.3 - 0.6 * charge;
@@ -393,7 +480,7 @@ export class Field {
     world.update(dt, orb, still);
     this.draw(orb);
 
-    const lively = hold || moving || this.after || world.waves.some(wv => wv.speed > 200);
+    const lively = hold || this.playing || moving || this.after || world.waves.some(wv => wv.speed > 200);
     if (document.hidden || (!lively && (still || cur.veil > 0.98))) {
       this.running = false;
       this.calm = false;
@@ -417,6 +504,48 @@ export class Field {
       paintGlow(this.sprites.c, p.raw.core);
     }
     return p;
+  }
+
+  // where a check-in sits on screen, in pixels
+  spot(dims) {
+    const at = this.place(dims);
+    return { x: at.x * this.w, y: at.y * this.h };
+  }
+
+  // Join check-ins in order. Each stretch bows a little to one side, so a path
+  // that goes out and comes back draws a loop instead of hiding itself. Older
+  // stretches are fainter. `tip` is an unfinished last stretch, to the orb.
+  drawThread(nodes, tip, alpha) {
+    if (alpha < 0.01 || !nodes.length) return;
+    const { ctx } = this;
+    const at = nodes.map(n => ({ ...this.spot(n), n }));
+    const count = at.length + (tip ? 1 : 0);
+    ctx.lineCap = 'round';
+    ctx.lineWidth = 1.3;
+    const stretch = (a, c, to, rgbTo, i) => {
+      const k = alpha * (0.2 + 0.55 * (count > 1 ? i / (count - 1) : 1));
+      const line = ctx.createLinearGradient(a.x, a.y, to.x, to.y);
+      line.addColorStop(0, css(a.n.rgb, k));
+      line.addColorStop(1, css(rgbTo, k));
+      ctx.strokeStyle = line;
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.quadraticCurveTo(c.x, c.y, to.x, to.y);
+      ctx.stroke();
+    };
+    for (let i = 1; i < at.length; i++) stretch(at[i - 1], bow(at[i - 1], at[i]), at[i], at[i].n.rgb, i);
+    if (tip) {
+      const a = at.at(-1), b = this.spot(tip.next), c = bow(a, b);
+      // the part of a curve travelled so far is a curve too, with its own control point
+      stretch(a, { x: lerp(a.x, c.x, tip.e), y: lerp(a.y, c.y, tip.e) }, tip, a.n.rgb, count - 1);
+    }
+    at.forEach((q, i) => {
+      const age = count > 1 ? i / (count - 1) : 1;
+      ctx.fillStyle = css(q.n.rgb, alpha * (0.35 + 0.6 * age));
+      ctx.beginPath();
+      ctx.arc(q.x, q.y, 2.4 + 4.6 * (q.n.far / 100), 0, TAU);
+      ctx.fill();
+    });
   }
 
   draw(orb) {
@@ -463,6 +592,15 @@ export class Field {
     ctx.fillStyle = floor;
     ctx.fillRect(0, h * 0.6, w, h * 0.4);
     world.drawSpecks(ctx, sprites, cam, dim);
+
+    // The thread: where the last check-ins were, or the path of a replay so far.
+    const shown = (1 - cur.veil) * this.words;
+    const run = this.playing;
+    if (run) {
+      this.drawThread(run.pts.slice(Math.max(0, run.i + 1 - TAIL), run.i + 1), run.moving ? { x: ox, y: oy, e: run.e, next: run.pts[run.i + 1] } : null, 0.95 * shown);
+    } else if (this.thread.length > 1 || (this.thread.length && this.hold)) {
+      this.drawThread(this.thread, this.hold?.formed ? { x: ox, y: oy, e: 1, next: cur } : null, (this.hold ? 0.5 : 0.62) * shown);
+    }
 
     if (seen > 0.01) {
       // The well: contour rings, closer together near the orb. Charge makes them tremble.
@@ -603,6 +741,17 @@ export class Field {
     }
     ctx.globalAlpha = 1;
   }
+}
+
+// a check-in as the thread keeps it: every dimension filled in, and its colour
+function node(pt) {
+  const dims = { ...REST, ...clean(pt) };
+  return { ...dims, rgb: palette(dims).raw.accent };
+}
+
+// the control point that bows a stretch of thread to one side
+function bow(a, b) {
+  return { x: (a.x + b.x) / 2 + (b.y - a.y) * 0.2, y: (a.y + b.y) / 2 - (b.x - a.x) * 0.2 };
 }
 
 function clean(dims) {

@@ -3,7 +3,7 @@
 // menu), three strings, a few words, and what kind of moment this is.
 
 import {
-  DIM_INFO, findPassage, updatePoint, removePoint, beginPassage, landPassage, setEcho, describe,
+  DIM_INFO, findPassage, updatePoint, removePoint, beginPassage, setEcho, describe,
 } from './model.js';
 import { h, string, clock, span } from './ui.js';
 import { kindRow } from './kindpick.js';
@@ -80,10 +80,7 @@ export function keptSheet(app, { passageId, pointId, kind, echoLabel }) {
   } else if (kind === 'during') {
     actions.append(
       h('button', { class: 'btn btn-solid', type: 'button', onclick: () => app.closeSheet() }, 'Still in it'),
-      h('button', { class: 'btn', type: 'button', onclick: () => {
-        landPassage(state, passageId, app.now());
-        app.closeSheet('Landed. The first echo comes tomorrow.');
-      } }, 'I’ve landed'));
+      h('button', { class: 'btn', type: 'button', onclick: () => app.land(passageId) }, 'I’ve landed'));
   } else {
     actions.append(h('button', { class: 'btn btn-solid', type: 'button', onclick: () => app.closeSheet() }, 'Done'));
   }

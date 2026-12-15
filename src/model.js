@@ -272,6 +272,51 @@ export function recentNames(state, limit = 8) {
   return names;
 }
 
+// ---- the trajectory -------------------------------------------------------
+// Three readings of the same check-ins, each in the order the orb visits them.
+
+const THREAD_MAX = 12;
+const byTime = (a, b) => a.t - b.t;
+
+// The thread on the field: the path of the open passage so far, or else the
+// last few check-ins of any kind.
+export function threadOf(state, limit = 5) {
+  const open = openPassage(state);
+  const own = open ? ownPoints(open) : [];
+  if (own.length) return own.slice(-THREAD_MAX);
+  return state.passages.flatMap(p => p.points).sort(byTime).slice(-limit);
+}
+
+// One passage replayed: its check-ins in order, then each echo it was given.
+export function replayOf(passage) {
+  return [...passage.points].sort(byTime).map(pt => ({ pt, passage }));
+}
+
+// A stretch of time replayed: every check-in in it, in order. When there are
+// too many to watch, each passage keeps its first, its furthest out and its
+// last, and after that the list thins evenly.
+export function timelapseOf(state, { from = -Infinity, to = Infinity, cap = 40 } = {}) {
+  let steps = [];
+  for (const passage of state.passages) {
+    for (const pt of passage.points) if (pt.t >= from && pt.t <= to) steps.push({ pt, passage });
+  }
+  steps.sort((a, b) => a.pt.t - b.pt.t);
+  if (steps.length > cap) {
+    const keep = new Set();
+    for (const p of state.passages) {
+      const own = ownPoints(p);
+      if (!own.length) continue;
+      keep.add(own[0]).add(own.at(-1)).add(own.reduce((a, b) => ((b.far ?? 0) > (a.far ?? 0) ? b : a)));
+    }
+    steps = steps.filter(s => s.pt.phase === 'echo' || keep.has(s.pt));
+  }
+  if (steps.length > cap) {
+    const every = (steps.length - 1) / (cap - 1);
+    steps = Array.from({ length: cap }, (_, i) => steps[Math.round(i * every)]);
+  }
+  return steps;
+}
+
 export function lastPoint(state) {
   let best = null;
   for (const p of state.passages) for (const pt of p.points) if (!best || pt.t > best.t) best = pt;
