@@ -1,9 +1,14 @@
 // The sheet that rises after you let go. The check-in is already kept by the
 // time it appears; everything here is optional depth: what it is (from the
-// menu), three strings, a few words, and what kind of moment this is.
+// menu), three strings, Match it, a few words, and what kind of moment this is.
+//
+// Match it is the playground that is also a record. The sheet steps aside,
+// the orb comes down and drifts, and three more strings change how it looks
+// and sounds until it is like the moment was. Keeping stores those three
+// numbers on the check-in.
 
 import {
-  DIM_INFO, findPassage, updatePoint, removePoint, beginPassage, setEcho, describe,
+  DIM_INFO, MATCH, MATCH_INFO, findPassage, updatePoint, removePoint, beginPassage, setEcho, setMatch, matchWords, describe,
 } from './model.js';
 import { h, string, clock, span } from './ui.js';
 import { kindRow } from './kindpick.js';
@@ -56,6 +61,48 @@ export function keptSheet(app, { passageId, pointId, kind, echoLabel }) {
     string({ name: 'Open', low: DIM_INFO.open.low, high: DIM_INFO.open.high, value: point.open, onInput: v => patch({ open: v }) }),
     string({ name: 'Clear', low: DIM_INFO.clear.low, high: DIM_INFO.clear.high, value: point.clear, onInput: v => patch({ clear: v }) }));
 
+  // Match it
+  const matchTitle = h('span', { class: 'what-label' });
+  const matchHint = h('span', { class: 'what-hint' });
+  const matchRow = h('button', { class: 'what match-row', type: 'button', onclick: () => openMatch() }, matchTitle, matchHint);
+  const showMatch = () => {
+    const words = matchWords(point.match);
+    matchTitle.textContent = words ? 'Matched' : 'Match it';
+    matchHint.textContent = words ? `${words[0].toUpperCase()}${words.slice(1)}. Tap to change.` : 'Make the orb look and sound like it did.';
+  };
+  showMatch();
+  body.append(matchRow);
+
+  function openMatch() {
+    const draft = { trails: null, symmetry: null, curve: null, ...point.match };
+    const live = () => app.matchLive(point, draft);
+    const strings = MATCH.map(k => string({
+      name: MATCH_INFO[k].label, low: MATCH_INFO[k].low, high: MATCH_INFO[k].high, value: draft[k],
+      onInput: v => { draft[k] = v; live(); },
+    }));
+    const close = keep => {
+      if (keep) { setMatch(state, passageId, pointId, draft); app.saveSoon(); }
+      panel.remove();
+      sheet.hidden = false;
+      app.matchEnd(point, keep);
+      showMatch();
+      matchRow.focus();
+    };
+    const panel = h('section', { class: 'sheet match', 'aria-label': 'Match it' },
+      h('div', { class: 'sheet-body' }, strings,
+        h('button', { class: 'link quiet-link', type: 'button', onclick: () => {
+          MATCH.forEach((k, i) => { draft[k] = null; strings[i].set(null); });
+          live();
+        } }, 'Clear all three')),
+      h('div', { class: 'sheet-actions' },
+        h('button', { class: 'btn btn-solid', type: 'button', onclick: () => close(true) }, 'Keep'),
+        h('button', { class: 'btn', type: 'button', onclick: () => close(false) }, 'Back')));
+    sheet.hidden = true;
+    sheet.parentNode.append(panel);
+    app.matchStart(point, draft, panel);
+    strings[0].querySelector('.string-track').focus();
+  }
+
   const note = h('textarea', {
     class: 'note-input', rows: '1', placeholder: 'A few words, if there are any', 'aria-label': 'A few words', maxlength: '2000',
     oninput: () => {
@@ -91,5 +138,6 @@ export function keptSheet(app, { passageId, pointId, kind, echoLabel }) {
     echoToggle.setAttribute('aria-pressed', String(passage.echo));
   }
 
-  return h('section', { class: 'sheet', 'aria-labelledby': 'sheet-caption' }, body, actions);
+  const sheet = h('section', { class: 'sheet', 'aria-labelledby': 'sheet-caption' }, body, actions);
+  return sheet;
 }

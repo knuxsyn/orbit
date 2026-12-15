@@ -17,15 +17,30 @@
 // The trajectory is drawn here too. At rest a thread joins the last few
 // check-ins, each node in its own colour. In a replay the orb travels the
 // thread point to point, becoming each check-in in turn.
+//
+// "Match it" adds three things a check-in may carry, drawn whenever it does:
+//   trails    -> fading afterimages along the way the orb came. They fade
+//                smoothly; nothing here flashes.
+//   symmetry  -> the filaments fall into petals and a rosette forms round the
+//                orb: three folds, then four, six, eight, twelve
+//   curvature -> the plain rings of the well give way to a tiling of curved
+//                space, deeper and more crowded at the rim as it rises
 
 import { palette, css } from './color.js';
 import { World } from './world.js';
+import { foldOf } from './model.js';
+import { rosette, tiling, arcsAt } from './figures.js';
 
 const FORM_MS = 280; // a touch shorter than this is not a check-in
 const FAR_MS = 5000; // resting this long after forming reaches "another world"
 const REST = { tone: 50, charge: 35, far: 15, open: 35, clear: 70 };
 const TAU = Math.PI * 2;
-const FILAMENTS = 60;
+const FILAMENTS = 72; // divides by every fold the symmetry can take
+const MATCHED = ['trails', 'symmetry', 'curve'];
+const PLAIN = { trails: 0, symmetry: 0, curve: 0 }; // unmatched: the orb as it always was
+const SHAPE = ['tone', 'charge', 'far', 'open', 'clear', ...MATCHED]; // everything about the orb that eases
+const GHOST_EVERY = 0.04; // seconds between afterimages
+const ARCS_MAX = 200; // the tiling stops dividing before it has more arcs than this
 const TAIL = 12; // how many check-ins a replay leaves drawn behind the orb
 
 const lerp = (a, b, k) => a + (b - a) * k;
@@ -74,19 +89,23 @@ export class Field {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     this.handlers = { onStart, onLive, onRelease, onTooShort };
-    this.mode = 'idle'; // idle | held | kept | play
+    this.mode = 'idle'; // idle | held | kept | play | tune
     this.enabled = true;
     this.insets = { top: 96, bottom: 104, side: 30 };
     this.reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
     matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change', e => { this.reduced = e.matches; this.wake(); });
 
     // What is shown (cur) eases toward what should be shown (target).
-    this.target = { x: 0.5, y: 0.5, presence: 0.3, veil: 0, ...REST };
+    this.target = { x: 0.5, y: 0.5, presence: 0.3, veil: 0, ...REST, ...PLAIN };
     this.cur = { ...this.target };
     this.restAt = { x: 0.5, y: 0.5 };
     this.hold = null;
     this.thread = []; // the recent check-ins, oldest first
     this.playing = null; // a replay in progress
+    this.ghosts = []; // where the orb has just been, for its trails
+    this.clock = 0;
+    this.tuneAt = 0.4; // where the orb drifts while it is being matched, as a share of the height
+    this.tuneRoom = 160; // and how many pixels it has above and below there
 
     this.world = new World();
     this.grain = makeGrain();
@@ -145,7 +164,7 @@ export class Field {
 
   // The orb of the most recent check-in rests where it was placed.
   setRest(dims) {
-    this.rest = dims ? { ...REST, ...clean(dims) } : null;
+    this.rest = dims ? whole(dims) : null;
     this.restAt = dims ? this.place(dims) : { x: 0.5, y: 0.5 };
     if (this.mode === 'idle') this.settle();
   }
@@ -153,7 +172,7 @@ export class Field {
   // After release: lift the orb into the top of the screen while the sheet is up.
   keep(dims) {
     this.mode = 'kept';
-    this.kept = { ...REST, ...clean(dims) };
+    this.kept = whole(dims);
     Object.assign(this.target, this.kept, { x: 0.5, y: 0.165, presence: 1 });
     this.wake();
   }
@@ -169,6 +188,30 @@ export class Field {
   release() {
     this.mode = 'idle';
     this.settle();
+  }
+
+  // Match it: the kept orb comes down into the open and drifts from side to
+  // side, so its trails can be seen while the three strings are drawn.
+  tune(match, at = 0.4, room = 160) {
+    if (this.mode !== 'kept') return;
+    this.mode = 'tune';
+    this.tuneAt = at;
+    this.tuneRoom = room;
+    this.setMatch(match);
+  }
+
+  setMatch(match) {
+    for (const k of MATCHED) this.target[k] = match?.[k] ?? 0;
+    this.wake();
+  }
+
+  // Back under the sheet, wearing the match that was kept (or none).
+  endTune(match) {
+    if (this.mode !== 'tune') return;
+    this.mode = 'kept';
+    for (const k of MATCHED) this.kept[k] = match?.[k] ?? 0;
+    Object.assign(this.target, this.kept, { x: 0.5, y: 0.165, presence: 1 });
+    this.wake();
   }
 
   // Dim the field behind a full-screen view.
@@ -197,8 +240,10 @@ export class Field {
     this.playing = { pts, i: 0, t: 0, e: 0, moving: false, dwell, travel: Math.max(0.3, 1.6 * k), onStep, onLive, onDone };
     this.mode = 'play';
     const at = this.place(pts[0]);
-    Object.assign(this.target, clean(pts[0]), { x: at.x, y: at.y, presence: 1 });
+    for (const k of SHAPE) this.target[k] = pts[0][k];
+    Object.assign(this.target, { x: at.x, y: at.y, presence: 1 });
     Object.assign(this.cur, { x: at.x, y: at.y });
+    this.ghosts = [];
     onStep?.(0);
     this.wake();
     return true;
@@ -215,7 +260,7 @@ export class Field {
 
   settle() {
     const r = this.rest;
-    Object.assign(this.target, r || REST, { x: this.restAt.x, y: this.restAt.y, presence: r ? 0.72 : 0.3 });
+    Object.assign(this.target, r || { ...REST, ...PLAIN }, { x: this.restAt.x, y: this.restAt.y, presence: r ? 0.72 : 0.3 });
     this.wake();
   }
 
@@ -372,7 +417,7 @@ export class Field {
         }
         hold.path = 0;
       }
-      Object.assign(target, { x: hold.x, y: hold.y, tone: hold.tone, charge: hold.charge, far: hold.far });
+      Object.assign(target, PLAIN, { x: hold.x, y: hold.y, tone: hold.tone, charge: hold.charge, far: hold.far });
       this.handlers.onLive?.({ tone: hold.tone, charge: hold.charge, far: hold.far }, hold.formed);
     }
 
@@ -391,7 +436,7 @@ export class Field {
         const pa = this.spot(a), pb = this.spot(b), c = bow(pa, pb);
         const x = (1 - e) ** 2 * pa.x + 2 * (1 - e) * e * c.x + e * e * pb.x;
         const y = (1 - e) ** 2 * pa.y + 2 * (1 - e) * e * c.y + e * e * pb.y;
-        for (const key of ['tone', 'charge', 'far', 'open', 'clear']) target[key] = lerp(a[key], b[key], e);
+        for (const key of SHAPE) target[key] = lerp(a[key], b[key], e);
         target.x = cur.x = x / w;
         target.y = cur.y = y / h;
         play.e = e;
@@ -403,7 +448,7 @@ export class Field {
           if (!still) world.pulse(x, y, 0.4, 300, 70);
           play.onStep?.(play.i);
         }
-        play.onLive?.({ tone: target.tone, charge: target.charge, far: target.far });
+        play.onLive?.({ tone: target.tone, charge: target.charge, far: target.far, symmetry: target.symmetry });
       }
     }
     if (landed) {
@@ -418,6 +463,13 @@ export class Field {
       queueMicrotask(() => landed.onDone?.(true));
     }
 
+    // Being matched: a slow figure of eight, wide enough for a trail to show.
+    this.clock += dt;
+    if (this.mode === 'tune') {
+      target.x = 0.5 + (still ? 0 : 0.13 * Math.sin(this.clock * 1.1));
+      target.y = this.tuneAt + (still ? 0 : 0.025 * Math.sin(this.clock * 2.2));
+    }
+
     // Ease. Position follows the finger tightly; everything else breathes in.
     const fast = 1 - Math.exp(-ms / (hold ? 40 : 320));
     const slow = 1 - Math.exp(-ms / 260);
@@ -426,11 +478,11 @@ export class Field {
       if (Math.abs(target[k] - cur[k]) > 0.0005) moving = true;
       cur[k] = lerp(cur[k], target[k], fast);
     }
-    for (const k of ['tone', 'charge', 'far', 'open', 'clear', 'presence', 'veil']) {
+    for (const k of [...SHAPE, 'presence', 'veil']) {
       if (Math.abs(target[k] - cur[k]) > 0.05 * (k === 'presence' || k === 'veil' ? 0.02 : 1)) moving = true;
       cur[k] = lerp(cur[k], target[k], slow);
     }
-    const answer = hold ? 1 : play ? 0.8 : this.mode === 'kept' ? 0.5 : 0;
+    const answer = hold ? 1 : play ? 0.8 : this.mode === 'tune' ? 0.65 : this.mode === 'kept' ? 0.5 : 0;
     if (Math.abs(answer - this.heldK) > 0.01) moving = true;
     this.heldK = lerp(this.heldK, answer, 1 - Math.exp(-ms / (hold ? 520 : 900)));
     this.words = lerp(this.words, this.mode === 'kept' ? 0 : 1, slow);
@@ -442,7 +494,8 @@ export class Field {
     const unit = Math.min(w, h);
     const far = cur.far / 100, charge = cur.charge / 100;
     const breath = still ? 0 : (0.016 + 0.014 * charge) * Math.sin(world.t * TAU * (0.11 + 0.5 * charge));
-    const limit = this.mode === 'kept' ? 0.16 : 0.34;
+    // While it is being matched the orb stays small enough for its whole tiling to fit.
+    const limit = this.mode === 'kept' ? 0.16 : this.mode === 'tune' ? Math.min(0.13, this.tuneRoom / 3 / unit) : 0.34;
     const R = unit * Math.min(limit, 0.075 + 0.27 * far) * (0.35 + 0.65 * cur.presence) * (1 + breath);
     const orb = {
       x: cur.x * w, y: cur.y * h, R, charge,
@@ -451,6 +504,16 @@ export class Field {
       gather: hold || play ? this.heldK : 0,
       reach: R * 1.4 + unit * (0.1 + (0.14 + 0.9 * far) * this.heldK),
     };
+
+    // Trails: remember where the orb has just been, for as long as the trail is.
+    const trails = cur.trails / 100;
+    const ghosts = this.ghosts;
+    while (ghosts.length && (trails < 0.02 || this.clock - ghosts[0].t > trailSpan(trails))) ghosts.shift();
+    if (trails >= 0.02 && !still) {
+      const lastGhost = ghosts.at(-1);
+      const went = lastGhost ? Math.hypot(orb.x - lastGhost.x, orb.y - lastGhost.y) : Infinity;
+      if (went > 1.5 && (!lastGhost || this.clock - lastGhost.t >= GHOST_EVERY)) ghosts.push({ x: orb.x, y: orb.y, R, t: this.clock });
+    }
 
     // The world's own pulse: a heartbeat while you hold, a slow ripple at rest.
     if (!still && orb.presence > 0.05) {
@@ -480,7 +543,7 @@ export class Field {
     world.update(dt, orb, still);
     this.draw(orb);
 
-    const lively = hold || this.playing || moving || this.after || world.waves.some(wv => wv.speed > 200);
+    const lively = hold || this.playing || moving || this.after || ghosts.length || (this.mode === 'tune' && !still) || world.waves.some(wv => wv.speed > 200);
     if (document.hidden || (!lively && (still || cur.veil > 0.98))) {
       this.running = false;
       this.calm = false;
@@ -553,6 +616,8 @@ export class Field {
     const p = this.look(cur);
     const t = world.t;
     const far = cur.far / 100, charge = cur.charge / 100, open = cur.open / 100, clear = cur.clear / 100;
+    const trails = cur.trails / 100, curve = cur.curve / 100;
+    const fold = foldOf(cur.symmetry), order = fold ? cur.symmetry / 100 : 0;
     const { x: ox, y: oy, R } = orb;
     const seen = orb.presence;
     const still = this.reduced;
@@ -598,7 +663,7 @@ export class Field {
     const run = this.playing;
     if (run) {
       this.drawThread(run.pts.slice(Math.max(0, run.i + 1 - TAIL), run.i + 1), run.moving ? { x: ox, y: oy, e: run.e, next: run.pts[run.i + 1] } : null, 0.95 * shown);
-    } else if (this.thread.length > 1 || (this.thread.length && this.hold)) {
+    } else if (this.mode !== 'tune' && (this.thread.length > 1 || (this.thread.length && this.hold))) {
       this.drawThread(this.thread, this.hold?.formed ? { x: ox, y: oy, e: 1, next: cur } : null, (this.hold ? 0.5 : 0.62) * shown);
     }
 
@@ -608,7 +673,7 @@ export class Field {
       ctx.lineWidth = 1;
       for (let k = 1; k <= rings; k++) {
         const rr = R * (1.16 + 0.3 * k ** 1.5);
-        ctx.strokeStyle = css(p.raw.accent, 0.3 * seen * (1 - (k - 1) / (rings + 1)) ** 1.4);
+        ctx.strokeStyle = css(p.raw.accent, 0.3 * seen * (1 - 0.8 * curve) * (1 - (k - 1) / (rings + 1)) ** 1.4);
         ctx.beginPath();
         const amp = still ? 0 : rr * 0.014 * charge * charge;
         if (amp < 0.15) {
@@ -622,6 +687,68 @@ export class Field {
           }
         }
         ctx.stroke();
+      }
+
+      // Curvature: the well becomes a picture of curved space. Each level of
+      // arcs is half the size of the last and nearer the rim; the last one
+      // arrives gradually, so the string feels continuous.
+      if (curve > 0.02) {
+        const sides = fold || 3;
+        const disc = R * (1.9 + 1.1 * curve);
+        const depth = Math.min(curve * 4, Math.log2(ARCS_MAX / sides));
+        const turn = still ? 0 : -t * 0.02;
+        ctx.lineWidth = 0.8;
+        for (let level = 0; level <= Math.ceil(depth) && arcsAt(sides, level) <= ARCS_MAX; level++) {
+          const arriving = clamp(depth - level + 1);
+          ctx.strokeStyle = light(level % 2, (0.16 + 0.34 * curve) * arriving * (1 - 0.1 * level) * seen);
+          ctx.beginPath();
+          tiling(ctx, ox, oy, disc, sides, level, turn);
+          ctx.stroke();
+        }
+        ctx.strokeStyle = css(p.raw.accent, 0.28 * curve * seen);
+        ctx.beginPath();
+        ctx.arc(ox, oy, disc, 0, TAU);
+        ctx.stroke();
+      }
+
+      // Symmetry: three rosettes round the orb, turning slowly against each other.
+      if (order > 0) {
+        const turn = still ? 0 : t * 0.03;
+        ctx.lineWidth = 0.9;
+        [[1.34, 0.08, 1, 0], [1.86, 0.16, -0.7, 1], [2.5, 0.22, 0.45, 0]].forEach(([size, depth, pace, offset], i) => {
+          ctx.strokeStyle = light(i % 2, (0.5 - 0.1 * i) * order * seen);
+          ctx.beginPath();
+          rosette(ctx, ox, oy, R * size, fold, depth * (0.4 + 0.6 * order), turn * pace + offset * Math.PI / fold);
+          ctx.stroke();
+        });
+      }
+
+      // Trails: afterimages along the way it came, fading smoothly as they age.
+      if (this.ghosts.length || (still && trails >= 0.02 && this.mode === 'tune')) {
+        const glow = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+        glow.addColorStop(0, css(p.raw.core, 0.9));
+        glow.addColorStop(0.4, css(p.raw.orb, 0.55));
+        glow.addColorStop(1, css(p.raw.orb, 0));
+        ctx.fillStyle = glow;
+        const ghost = (x, y, size, alpha) => {
+          if (alpha < 0.004) return;
+          ctx.globalAlpha = alpha;
+          ctx.setTransform(this.scale * size, 0, 0, this.scale * size, this.scale * x, this.scale * y);
+          ctx.beginPath();
+          ctx.arc(0, 0, 1, 0, TAU);
+          ctx.fill();
+        };
+        const span = trailSpan(trails);
+        for (const g of this.ghosts) {
+          const age = clamp((this.clock - g.t) / span);
+          ghost(g.x, g.y, g.R * (1.05 - 0.25 * age), 0.2 * trails * (1 - age) ** 1.5 * seen);
+        }
+        // With motion reduced the orb stays put, so the trail is drawn as a still fan beside it.
+        if (still && this.mode === 'tune') {
+          for (let k = 1; k <= 6; k++) ghost(ox - k * R * 0.55 * trails, oy, R * (1.05 - 0.04 * k), 0.34 * trails * (1 - k / 7) ** 1.5 * seen);
+        }
+        ctx.setTransform(this.scale, 0, 0, this.scale, 0, 0);
+        ctx.globalAlpha = 1;
       }
 
       // Light thrown into the room, swelling for a moment when you let go.
@@ -655,8 +782,10 @@ export class Field {
       ctx.strokeStyle = css(p.raw.accent, 0.3 * seen);
       ctx.beginPath();
       for (let i = 0; i < FILAMENTS; i++) {
-        const vary = 0.28 + 0.72 * hash(i);
-        const a = ((i + hash(i + 91) - 0.5) / FILAMENTS) * TAU + (still ? 0 : t * 0.02);
+        const spin = still ? 0 : t * 0.02;
+        const a = ((i + (hash(i + 91) - 0.5) * (1 - order)) / FILAMENTS) * TAU + spin;
+        // with symmetry the lengths stop being each their own and follow the petals
+        const vary = lerp(0.28 + 0.72 * hash(i), 0.6 + 0.4 * Math.cos(fold * (a - spin)), order);
         const sway = still ? 0 : (0.1 + 0.3 * charge) * Math.sin(t * (0.5 + 1.6 * charge) + i * 2.1);
         const lean = 0.17 * vary + sway * 0.36;
         const r0 = R * 0.9, r1 = R + reachOut * vary, rm = lerp(r0, r1, 0.55);
@@ -743,11 +872,22 @@ export class Field {
   }
 }
 
-// a check-in as the thread keeps it: every dimension filled in, and its colour
+// everything the orb needs to be drawn as this check-in: its five dimensions,
+// with the usual values where one was not given, and its match if it has one
+function whole(pt) {
+  const out = { ...REST, ...PLAIN, ...clean(pt) };
+  for (const k of MATCHED) if (pt.match?.[k] !== null && pt.match?.[k] !== undefined) out[k] = pt.match[k];
+  return out;
+}
+
+// a check-in as the thread keeps it: all of the above, and its colour
 function node(pt) {
-  const dims = { ...REST, ...clean(pt) };
+  const dims = whole(pt);
   return { ...dims, rgb: palette(dims).raw.accent };
 }
+
+// how many seconds of the orb's path a trail keeps
+const trailSpan = trails => 0.2 + 1.5 * trails;
 
 // the control point that bows a stretch of thread to one side
 function bow(a, b) {

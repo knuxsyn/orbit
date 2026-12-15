@@ -12,6 +12,9 @@
 //   kind   -> the molecule    a named substance adds its own chord, made from
 //                             its infrared peaks, fluttering at its trail rate
 //                             where one is known
+//   match  -> consonance      a check-in matched with symmetry adds two pure
+//                             major thirds, which turn the pad's open fifths
+//                             into a full chord: the more order, the sweeter
 //
 // While you hold, the pad follows you and swells six times a minute. When you
 // let go, the notes are struck once and left to ring. Sound is never
@@ -22,6 +25,8 @@ import { padHz, bellHz, beatHz, FAR_TONE, BREATH_HZ } from './tuning.js';
 
 const VOICE_GAIN = [0.3, 0.2, 0.16, 0.1]; // low to high
 const BEAT_SPREAD = [1, 1.5, 0.75, 1.25]; // each pair beats at its own pace
+const THIRD = 5 / 4; // a pure major third
+const THIRD_GAIN = [0.2, 0.09]; // the lower third, and the one an octave above it
 
 export class Score {
   enabled = true;
@@ -31,6 +36,7 @@ export class Score {
   #last = 0;
   #voice = null; // the molecule in play, if any (see tuning.js voiceFor)
   #partials = [];
+  #order = 0; // 0 to 1: how much symmetry the check-in in play was matched with
 
   // Call from inside a touch, so the browser lets sound start.
   wake() {
@@ -100,6 +106,22 @@ export class Score {
       return { gain, pair };
     });
 
+    // Consonance: silent until a check-in has been matched with symmetry.
+    const sweet = ctx.createGain();
+    sweet.gain.value = 0;
+    sweet.connect(filter);
+    const base = padHz(50);
+    const thirds = [base[1], base[3]].map((f, i) => {
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.value = f * THIRD;
+      const level = ctx.createGain();
+      level.gain.value = THIRD_GAIN[i];
+      osc.connect(level).connect(sweet);
+      osc.start();
+      return osc;
+    });
+
     const air = ctx.createOscillator();
     air.type = 'sine';
     air.frequency.value = FAR_TONE.hz;
@@ -137,7 +159,7 @@ export class Score {
     trem.start();
 
     this.#ctx = ctx;
-    this.#n = { master, space, filter, pad, voices, airGain, depth, mol, strike, trem, tremHeld, tremStruck };
+    this.#n = { master, space, filter, pad, voices, sweet, thirds, airGain, depth, mol, strike, trem, tremHeld, tremStruck };
     this.#tune();
   }
 
@@ -146,6 +168,14 @@ export class Score {
     if ((voice?.key ?? null) === (this.#voice?.key ?? null)) return;
     this.#voice = voice || null;
     if (this.#n) this.#safely(() => this.#tune());
+  }
+
+  // How much symmetry the sound carries (see "Match it"). None by default.
+  setMatch(match) {
+    const order = Math.max(0, Math.min(1, (match?.symmetry ?? 0) / 100));
+    if (order === this.#order) return;
+    this.#order = order;
+    if (this.#n) this.#safely(() => this.#n.sweet.gain.setTargetAtTime(order, this.#ctx.currentTime, 0.3));
   }
 
   #tune() {
@@ -174,7 +204,11 @@ export class Score {
     const charge = (dims.charge ?? 35) / 100, far = (dims.far ?? 0) / 100;
     const beat = beatHz(dims.charge);
     const v = this.#voice;
-    padHz(dims.tone).forEach((f, i) => {
+    const hz = padHz(dims.tone);
+    n.thirds[0].frequency.setTargetAtTime(hz[1] * THIRD, now, glide);
+    n.thirds[1].frequency.setTargetAtTime(hz[3] * THIRD, now, glide);
+    n.sweet.gain.setTargetAtTime(this.#order, now, 0.4);
+    hz.forEach((f, i) => {
       const [a, b] = n.voices[i].pair;
       a.frequency.setTargetAtTime(f, now, glide);
       b.frequency.setTargetAtTime(f + beat * BEAT_SPREAD[i], now, glide);

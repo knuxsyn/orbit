@@ -2,7 +2,7 @@
 // generated here, held in memory only, and never saved. Deterministic, so the
 // sample sky looks the same every time.
 
-import { emptyState, addPoint, namePassage, setKind, beginPassage, landPassage, updatePoint, DAY } from './model.js';
+import { emptyState, addPoint, namePassage, setKind, beginPassage, landPassage, updatePoint, setMatch, DAY } from './model.js';
 import { suggest, kindFrom } from './kinds.js';
 
 const HOUR = 36e5;
@@ -89,6 +89,19 @@ export function sampleState(now) {
 
   const retreat = s.passages.find(x => x.name === 'Five-day silent retreat');
   if (retreat) updatePoint(s, retreat.id, retreat.points[2].id, { note: 'Day three. The noise stopped arguing with itself.' });
+
+  // A few of the sample check-ins have been matched: [trails, symmetry, curvature], in the order they were made.
+  const matched = {
+    'Breathwork': [null, [35, null, null], [20, 58, null]],
+    'Five-day silent retreat': [null, null, [null, 70, 22]],
+    'Mushrooms, 2 g': [null, [55, 38, 35], [88, 92, 82], [42, 72, 30]],
+  };
+  for (const [name, list] of Object.entries(matched)) {
+    const passage = s.passages.find(x => x.name === name);
+    list.forEach((m, i) => {
+      if (m && passage?.points[i]) setMatch(s, passage.id, passage.points[i].id, { trails: m[0], symmetry: m[1], curve: m[2] });
+    });
+  }
 
   s.passages.sort((a, b) => a.startedAt - b.startedAt);
   return s;

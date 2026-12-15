@@ -63,6 +63,7 @@ function makePoint(dims, now, phase, echoKey = null) {
   const pt = { id: newId(), t: now, phase, echoKey };
   for (const k of VALUE_KEYS) pt[k] = clampValue(dims[k]);
   pt.note = null;
+  pt.match = null;
   return pt;
 }
 
@@ -343,6 +344,46 @@ export function describe(dims) {
   const charge = wordFor('charge', dims.charge ?? 50);
   const far = wordFor('far', dims.far ?? 0);
   return `${tone[0].toUpperCase()}${tone.slice(1)} and ${charge}, ${far}.`;
+}
+
+// ---- Match it ---------------------------------------------------------------
+// Three more things a check-in can hold, set by tuning the orb until it looks
+// and sounds like the moment did. Each is 0 to 100, or null when left alone.
+
+export const MATCH = ['trails', 'symmetry', 'curve'];
+export const MATCH_INFO = {
+  trails: { label: 'Trails', low: 'no trails', high: 'long trails' },
+  symmetry: { label: 'Symmetry', low: 'scattered', high: 'perfect symmetry' },
+  curve: { label: 'Curvature', low: 'flat space', high: 'endless curve' },
+};
+
+export function setMatch(state, passageId, pointId, match) {
+  const pt = findPassage(state, passageId)?.points.find(x => x.id === pointId);
+  if (!pt) return;
+  const kept = {};
+  for (const k of MATCH) kept[k] = clampValue(match?.[k]);
+  pt.match = MATCH.some(k => kept[k] !== null) ? kept : null;
+}
+
+// How many times the pattern repeats around the orb. Under 10 it does not.
+const FOLDS = [3, 4, 6, 8, 12];
+export function foldOf(symmetry) {
+  if (symmetry === null || symmetry === undefined || symmetry < 10) return 0;
+  return FOLDS[Math.min(FOLDS.length - 1, Math.floor((symmetry - 10) / 18))];
+}
+
+const TRAIL_WORDS = ['no trails', 'faint trails', 'trails', 'long trails', 'very long trails'];
+const FOLD_WORDS = { 0: 'scattered', 3: 'threefold', 4: 'fourfold', 6: 'sixfold', 8: 'eightfold', 12: 'twelvefold' };
+const CURVE_WORDS = ['flat', 'gently curved', 'curved', 'deeply curved', 'endlessly curved'];
+
+// A match in words: "long trails, sixfold, deeply curved".
+export function matchWords(match) {
+  if (!match) return '';
+  const parts = [];
+  if (match.trails !== null && match.trails !== undefined) parts.push(TRAIL_WORDS[bucket(match.trails)]);
+  if (match.symmetry !== null && match.symmetry !== undefined) parts.push(FOLD_WORDS[foldOf(match.symmetry)]);
+  if (match.curve !== null && match.curve !== undefined) parts.push(CURVE_WORDS[bucket(match.curve)]);
+  return parts.join(', ');
 }
 
 // Validate something read from storage or a backup file.

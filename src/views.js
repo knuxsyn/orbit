@@ -4,7 +4,7 @@
 
 import {
   DIMS, DIM_INFO, DAY, ECHOES, echoSchedule, groundPoints, groundShift, passageShift, pullOf, wordFor, describe,
-  namePassage, removePassage, removePoint, setEcho, timelapseOf,
+  namePassage, removePassage, removePoint, setEcho, timelapseOf, matchWords,
 } from './model.js';
 import { palette, css } from './color.js';
 import { buildCalendar } from './ics.js';
@@ -323,6 +323,7 @@ export function passageView(app, id) {
         h('div', { class: 'point-text' },
           h('p', { class: 'point-when' }, `${PHASE[pt.phase]} · ${mine.length > 1 || pt.phase === 'echo' ? `${shortDate(pt.t, now)}, ` : ''}${clock(pt.t)}`),
           h('p', {}, describe(pt), extra.length ? ` ${extra.join(', ')[0].toUpperCase()}${extra.join(', ').slice(1)}.` : ''),
+          pt.match ? h('p', { class: 'point-when' }, `Matched: ${matchWords(pt.match)}`) : null,
           pt.note ? h('p', { class: 'note' }, pt.note) : null,
           confirmButton('Remove', 'Tap again to remove', () => { removePoint(state, p.id, pt.id); app.commit(); })));
     })));
@@ -453,6 +454,14 @@ export function vaultView(app) {
     h('p', { class: 'fine' }, 'These are the solfeggio tones, with the meanings their tradition gives them. Each plays with its lower octaves and a pure fifth, and beats slowly like a singing bowl: slower when you are still, quicker when you are charged.'),
     h('p', { class: 'fine' }, `When you name a substance, it adds a chord of its own: the frequencies its molecule absorbs in infrared light, measured in reference spectra and brought down 36 octaves so they can be heard. So far: ${heardFor}. For LSD the chord flutters 15 times a second, the rate one study proposed for its visual trails; for DMT and 2C-B the flutter follows informal reports.`),
     h('p', { class: 'fine' }, 'No one has shown that any of these tones heals. They are here to give the sound meaning, not to treat anything.'));
+
+  // what Match it draws
+  view.append(h('h2', {}, 'What Match it draws'),
+    h('table', { class: 'shift legend-table' }, h('tbody', {},
+      h('tr', {}, h('th', { scope: 'row' }, 'Trails'), h('td', {}, 'Afterimages that follow the orb and fade. They fade smoothly; nothing in Orbit flashes.')),
+      h('tr', {}, h('th', { scope: 'row' }, 'Symmetry'), h('td', {}, 'The orb falls into a pattern that repeats three, four, six, eight or twelve times around, and the sound gains two pure thirds, so more order is heard as more consonance.')),
+      h('tr', {}, h('th', { scope: 'row' }, 'Curvature'), h('td', {}, 'The rings become a picture of curved space: arcs that halve and crowd toward the rim, where there is more room than a flat circle has.')))),
+    h('p', { class: 'fine' }, 'These come from how people describe non-ordinary states, and from open ideas about them: that symmetry and consonance go with how good a state feels, and that some states look curved the way hyperbolic space is. They are ideas, not findings. Matching is a way to describe what you saw, kept as three numbers with the check-in.'));
 
   // what the numbers are
   view.append(h('h2', {}, 'What Orbit records'),

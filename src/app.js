@@ -25,7 +25,7 @@ const app = {
   vault: new Vault(),
   field: null,
   score: new Score(),
-  ui: { range: 90, echo: null, sheet: false, holding: false, replay: null },
+  ui: { range: 90, echo: null, sheet: false, holding: false, replay: null, matching: false },
   get state() { return this.vault.state; },
   now: () => Date.now(),
 
@@ -120,6 +120,34 @@ const app = {
     this.render();
   },
 
+  // ---- Match it ---------------------------------------------------------
+  // Opened from the kept sheet (sheet.js). The orb comes down and drifts
+  // while three strings change how it looks and sounds.
+
+  matchStart(point, match, panel) {
+    this.ui.matching = true;
+    // halfway between the words at the top and the strings at the bottom
+    const top = this.field.insets.top - 70, bottom = innerHeight - panel.offsetHeight;
+    this.field.tune(match, (top + bottom) / 2 / innerHeight, (bottom - top) / 2);
+    this.score.setMatch(match);
+    this.score.begin(point);
+    this.home();
+  },
+
+  matchLive(point, match) {
+    this.field.setMatch(match);
+    this.score.setMatch(match);
+    this.score.follow(point);
+  },
+
+  matchEnd(point, kept) {
+    this.ui.matching = false;
+    this.field.endTune(point.match);
+    if (kept) this.score.resolve(point); else this.score.hush();
+    this.score.setMatch(null);
+    this.home();
+  },
+
   // ---- the trajectory ---------------------------------------------------
 
   // Replay a run of check-ins on the field: the orb travels through them,
@@ -130,13 +158,15 @@ const app = {
     this.ui.replay = { steps, i: 0, words };
     this.render();
     this.score.setVoice(voice);
+    this.score.setMatch(steps[0].pt.match);
     this.score.begin(steps[0].pt);
     this.field.play(steps.map(step => step.pt), {
       seconds,
       onStep: i => { this.ui.replay.i = i; this.home(); },
-      onLive: dims => { this.theme(dims); this.score.follow(dims); },
+      onLive: dims => { this.theme(dims); this.score.setMatch(dims); this.score.follow(dims); },
       onDone: finished => {
         if (finished) this.score.resolve(steps.at(-1).pt); else this.score.hush();
+        this.score.setMatch(null);
         this.ui.replay = null;
         this.render();
       },
@@ -247,10 +277,19 @@ const app = {
     const state = this.state;
     const cls = el.home.classList;
     const replay = this.ui.replay;
-    cls.toggle('has-sheet', this.ui.sheet);
+    cls.toggle('has-sheet', this.ui.sheet && !this.ui.matching);
     cls.toggle('holding', this.ui.holding);
     cls.toggle('replaying', Boolean(replay));
+    cls.toggle('matching', this.ui.matching);
     if (!state || this.ui.holding) return;
+
+    if (this.ui.matching) {
+      el.line.textContent = 'Match it.';
+      el.sub.textContent = 'Make it look and sound like it did.';
+      el.action.hidden = true;
+      el.echo.hidden = true;
+      return;
+    }
 
     if (replay) {
       const step = replay.steps[replay.i];
@@ -323,7 +362,7 @@ const app = {
 
   async start() {
     this.field = new Field($('field'), {
-      onStart: dims => { this.ui.holding = true; this.liveText = ''; this.score.setVoice(this.voiceNow()); this.score.begin(dims); this.home(); },
+      onStart: dims => { this.ui.holding = true; this.liveText = ''; this.score.setVoice(this.voiceNow()); this.score.setMatch(null); this.score.begin(dims); this.home(); },
       onLive: (dims, formed) => {
         this.theme(dims);
         this.score.follow(dims);

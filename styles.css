@@ -153,6 +153,7 @@ a { color: inherit; text-underline-offset: 0.22em; text-decoration-thickness: 1p
 
 #home.holding #nav, #home.holding .echo-call,
 #home.replaying #nav, #home.replaying .echo-call,
+#home.matching #nav, #home.matching .echo-call,
 #home.has-sheet #nav, #home.has-sheet .echo-call, #home.has-sheet #top, #home.has-sheet .edge {
   opacity: 0;
   pointer-events: none;
@@ -294,6 +295,10 @@ textarea { resize: none; overflow: hidden; field-sizing: content; }
   text-align: left;
 }
 .what svg { flex: none; color: var(--ink-soft); }
+/* Match it: the same kind of row, with a line under its title saying what it does or what was kept */
+.match-row { flex-direction: column; align-items: flex-start; justify-content: center; gap: 2px; margin-top: 12px; }
+.what-hint { font-size: 15px; color: var(--ink-soft); }
+.sheet.match .sheet-body { padding-top: 26px; }
 .what-label.soft { color: var(--ink-soft); }
 
 /* the menu of non-ordinary states */
