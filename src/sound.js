@@ -1,24 +1,27 @@
 // The score. Every sound is made on the device, in the moment, from the same
 // numbers as the picture. There are no audio files and nothing is downloaded.
+// Every pitch has a reason, and the reasons live in tuning.js:
 //
-//   tone   -> the chord    dark and minor when rough, open when even, major when radiant
-//   charge -> brightness   a closed, soft pad when still; open and shimmering when electric
-//   far    -> presence     louder, wider, with a high voice of air above it
+//   tone   -> the note        a solfeggio tone by its traditional meaning: 396
+//                             when rough, 528 when even, 852 when radiant, with
+//                             its lower octaves and a pure fifth
+//   charge -> the beat        each voice is two notes a few hertz apart, so it
+//                             beats like a singing bowl: slow when still, quick
+//                             when electric; a closed sound opens as it rises
+//   far    -> presence        louder, and 963 Hz rises above it
+//   kind   -> the molecule    a named substance adds its own chord, made from
+//                             its infrared peaks, fluttering at its trail rate
+//                             where one is known
 //
-// While you hold, a pad follows you. When you let go, the chord is struck once
-// as bells and left to ring out. Sound is never essential: nothing here can
-// interrupt a check-in. If the device refuses, the reason is kept in `failed`.
+// While you hold, the pad follows you and swells six times a minute. When you
+// let go, the notes are struck once and left to ring. Sound is never
+// essential: nothing here can interrupt a check-in. If the device refuses, the
+// reason is kept in `failed`.
 
-const ROOT = 146.83; // D below middle C
-const CHORDS = [
-  [0, 7, 15, 20], // rough: minor, with a dark sixth
-  [0, 7, 15, 22], // uneasy: minor seventh
-  [0, 7, 14, 19], // even: open fifths and a ninth, unresolved
-  [0, 7, 16, 21], // good: major sixth
-  [0, 7, 16, 23], // radiant: major seventh
-];
-const hz = semitones => ROOT * 2 ** (semitones / 12);
-const chordFor = tone => CHORDS[Math.min(4, Math.floor((tone ?? 50) / 20))];
+import { padHz, bellHz, beatHz, FAR_TONE, BREATH_HZ } from './tuning.js';
+
+const VOICE_GAIN = [0.3, 0.2, 0.16, 0.1]; // low to high
+const BEAT_SPREAD = [1, 1.5, 0.75, 1.25]; // each pair beats at its own pace
 
 export class Score {
   enabled = true;
@@ -26,6 +29,8 @@ export class Score {
   #ctx = null;
   #n = null; // the nodes, once built
   #last = 0;
+  #voice = null; // the molecule in play, if any (see tuning.js voiceFor)
+  #partials = [];
 
   // Call from inside a touch, so the browser lets sound start.
   wake() {
@@ -69,7 +74,7 @@ export class Score {
     wet.gain.value = 0.5;
     space.connect(wet).connect(master);
 
-    // The pad: four voices, each a sine and a slightly detuned triangle.
+    // The pad: four voices, each a sine and a triangle a few hertz apart.
     const filter = ctx.createBiquadFilter();
     filter.type = 'lowpass';
     filter.frequency.value = 700;
@@ -80,51 +85,107 @@ export class Score {
     pad.connect(master);
     pad.connect(space);
 
-    const voices = chordFor(50).map((semi, i) => {
+    const voices = padHz(50).map((f, i) => {
       const gain = ctx.createGain();
-      gain.gain.value = [0.3, 0.2, 0.17, 0.13][i];
+      gain.gain.value = VOICE_GAIN[i];
       gain.connect(filter);
-      return ['sine', 'triangle'].map((type, k) => {
+      const pair = ['sine', 'triangle'].map((type, k) => {
         const osc = ctx.createOscillator();
         osc.type = type;
-        osc.frequency.value = hz(semi);
-        osc.detune.value = k ? 6 : -5;
+        osc.frequency.value = f + (k ? BEAT_SPREAD[i] : 0);
         osc.connect(gain);
         osc.start();
         return osc;
       });
+      return { gain, pair };
     });
 
     const air = ctx.createOscillator();
     air.type = 'sine';
-    air.frequency.value = hz(24);
+    air.frequency.value = FAR_TONE.hz;
     const airGain = ctx.createGain();
     airGain.gain.value = 0;
     air.connect(airGain).connect(pad);
     air.start();
 
-    // A slow swell on the pad; quicker and deeper as charge rises.
+    // A slow swell on the pad, at the pace of slow breathing.
     const lfo = ctx.createOscillator();
-    lfo.frequency.value = 0.15;
+    lfo.frequency.value = BREATH_HZ;
     const depth = ctx.createGain();
     depth.gain.value = 0;
     lfo.connect(depth).connect(pad.gain);
     lfo.start();
 
+    // The molecule: its own path, outside the pad's filter so each note stays
+    // clear. `mol` carries it while you hold; `strike` carries it when struck.
+    const mol = ctx.createGain();
+    mol.gain.value = 0;
+    mol.connect(master);
+    mol.connect(space);
+    const strike = ctx.createGain();
+    strike.gain.value = 1;
+    strike.connect(master);
+    strike.connect(space);
+    const trem = ctx.createOscillator(); // the trail rate, as a flutter in loudness (sound only, never light)
+    trem.frequency.value = 15;
+    const tremHeld = ctx.createGain();
+    tremHeld.gain.value = 0;
+    trem.connect(tremHeld).connect(mol.gain);
+    const tremStruck = ctx.createGain();
+    tremStruck.gain.value = 0;
+    trem.connect(tremStruck).connect(strike.gain);
+    trem.start();
+
     this.#ctx = ctx;
-    this.#n = { master, space, filter, pad, voices, air, airGain, lfo, depth };
+    this.#n = { master, space, filter, pad, voices, airGain, depth, mol, strike, trem, tremHeld, tremStruck };
+    this.#tune();
+  }
+
+  // Which molecule, if any, the next sounds carry.
+  setVoice(voice) {
+    if ((voice?.key ?? null) === (this.#voice?.key ?? null)) return;
+    this.#voice = voice || null;
+    if (this.#n) this.#safely(() => this.#tune());
+  }
+
+  #tune() {
+    const ctx = this.#ctx, n = this.#n, now = ctx.currentTime;
+    for (const osc of this.#partials) osc.stop(now + 0.05);
+    this.#partials = [];
+    const v = this.#voice;
+    n.tremStruck.gain.setValueAtTime(v?.trail ? 0.3 : 0, now);
+    if (!v) return;
+    if (v.trail) n.trem.frequency.setValueAtTime(v.trail, now);
+    const total = v.partials.reduce((sum, p) => sum + p.level, 0);
+    for (const p of v.partials) {
+      const osc = ctx.createOscillator();
+      const part = ctx.createGain();
+      osc.frequency.value = p.hz;
+      part.gain.value = p.level / total;
+      osc.connect(part).connect(n.mol);
+      osc.onended = () => part.disconnect();
+      osc.start();
+      this.#partials.push(osc);
+    }
   }
 
   #shape(dims, glide) {
     const n = this.#n, now = this.#ctx.currentTime;
     const charge = (dims.charge ?? 35) / 100, far = (dims.far ?? 0) / 100;
-    chordFor(dims.tone).forEach((semi, i) => {
-      for (const osc of n.voices[i]) osc.frequency.setTargetAtTime(hz(semi), now, glide);
+    const beat = beatHz(dims.charge);
+    const v = this.#voice;
+    padHz(dims.tone).forEach((f, i) => {
+      const [a, b] = n.voices[i].pair;
+      a.frequency.setTargetAtTime(f, now, glide);
+      b.frequency.setTargetAtTime(f + beat * BEAT_SPREAD[i], now, glide);
+      n.voices[i].gain.gain.setTargetAtTime(VOICE_GAIN[i] * (v && i > 1 ? 0.5 : 1), now, 0.4); // make room for the molecule
     });
     n.filter.frequency.setTargetAtTime(420 + 3400 * charge * charge, now, 0.25);
-    n.lfo.frequency.setTargetAtTime(0.12 + 4.2 * charge * charge, now, 0.4);
-    n.depth.gain.setTargetAtTime(0.01 + 0.03 * charge, now, 0.4);
-    n.airGain.gain.setTargetAtTime(0.05 * far * far, now, 0.5);
+    n.depth.gain.setTargetAtTime(0.012 + 0.02 * charge, now, 0.4);
+    n.airGain.gain.setTargetAtTime(0.045 * far * far, now, 0.5);
+    const mol = v ? 0.02 + 0.07 * far : 0; // the further out, the more the molecule is heard
+    n.mol.gain.setTargetAtTime(mol, now, 0.6);
+    n.tremHeld.gain.setTargetAtTime(v?.trail ? mol * 0.35 : 0, now, 0.6);
     return 0.09 + 0.13 * far;
   }
 
@@ -150,43 +211,65 @@ export class Score {
     });
   }
 
-  // let go: strike the chord once as bells, and let the pad fall away
+  // let go: strike the notes once, and let the pad fall away
   resolve(dims) {
     if (!this.wake()) return;
     this.#safely(() => this.#ring(dims));
   }
 
+  // one struck note: a tone and, for a bowl, one high inharmonic partial
+  #strike(hz, at, peak, ring, outs, bowl) {
+    const ctx = this.#ctx;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, at);
+    gain.gain.exponentialRampToValueAtTime(Math.max(0.0002, peak), at + (bowl ? 0.012 : 0.04));
+    gain.gain.exponentialRampToValueAtTime(0.0001, at + ring);
+    for (const out of outs) gain.connect(out);
+    for (const [ratio, level] of bowl ? [[1, 1], [2.76, 0.14]] : [[1, 1]]) {
+      const osc = ctx.createOscillator();
+      const part = ctx.createGain();
+      osc.frequency.value = hz * ratio;
+      part.gain.value = level;
+      osc.connect(part).connect(gain);
+      osc.start(at);
+      osc.stop(at + ring + 0.2);
+    }
+  }
+
+  // the molecule's chord, lowest note first, struck softly
+  #chord(at, peak) {
+    this.#voice.partials.forEach((p, i) => this.#strike(p.hz, at + i * 0.16, peak * p.level, 4.6, [this.#n.strike], false));
+  }
+
+  #quiet(now, after, fall) {
+    const n = this.#n;
+    for (const param of [n.pad.gain, n.mol.gain, n.tremHeld.gain]) {
+      param.cancelScheduledValues(now);
+      param.setTargetAtTime(0, now + after, fall);
+    }
+  }
+
   #ring(dims) {
-    const ctx = this.#ctx, n = this.#n, now = ctx.currentTime;
+    const n = this.#n, now = this.#ctx.currentTime;
     const far = (dims.far ?? 0) / 100;
-    n.pad.gain.cancelScheduledValues(now);
-    n.pad.gain.setTargetAtTime(0, now + 0.15, 1.1);
-    const chord = chordFor(dims.tone);
-    [...chord, chord[2] + 12].forEach((semi, i) => {
-      const at = now + i * 0.09;
-      const peak = (0.11 + 0.07 * far) * (1 - i * 0.12);
-      const gain = ctx.createGain();
-      gain.gain.setValueAtTime(0.0001, at);
-      gain.gain.exponentialRampToValueAtTime(peak, at + 0.012);
-      gain.gain.exponentialRampToValueAtTime(0.0001, at + 3.4);
-      gain.connect(n.master);
-      gain.connect(n.space);
-      for (const [ratio, level] of [[1, 1], [2.76, 0.18]]) { // a bell is a tone and one high, inharmonic partial
-        const osc = ctx.createOscillator();
-        const part = ctx.createGain();
-        osc.frequency.value = hz(semi + 12) * ratio;
-        part.gain.value = level;
-        osc.connect(part).connect(gain);
-        osc.start(at);
-        osc.stop(at + 3.6);
-      }
+    this.#quiet(now, 0.15, 1.1);
+    bellHz(dims.tone).forEach((hz, i) => this.#strike(hz, now + i * 0.09, (0.11 + 0.07 * far) * (1 - i * 0.12), 3.4, [n.master, n.space], true));
+    if (this.#voice) this.#chord(now + 0.55, 0.06 + 0.05 * far);
+  }
+
+  // let one molecule be heard on its own, as when it is first named
+  sample(voice) {
+    if (!voice || !this.wake()) return;
+    this.#safely(() => {
+      this.setVoice(voice);
+      this.#chord(this.#ctx.currentTime + 0.05, 0.1);
     });
   }
 
   // a touch that did not become a check-in
   hush() {
     if (!this.#n) return;
-    this.#safely(() => this.#n.pad.gain.setTargetAtTime(0, this.#ctx.currentTime, 0.2));
+    this.#safely(() => this.#quiet(this.#ctx.currentTime, 0, 0.2));
   }
 
   setEnabled(on) {

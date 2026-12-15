@@ -1,12 +1,12 @@
 // The sheet that rises after you let go. The check-in is already kept by the
-// time it appears; everything here is optional depth: a name, three strings,
-// a few words, and what kind of moment this is.
+// time it appears; everything here is optional depth: what it is (from the
+// menu), three strings, a few words, and what kind of moment this is.
 
 import {
-  DIM_INFO, findPassage, updatePoint, removePoint, namePassage, beginPassage, landPassage, setEcho,
-  recentNames, describe,
+  DIM_INFO, findPassage, updatePoint, removePoint, beginPassage, landPassage, setEcho, describe,
 } from './model.js';
 import { h, string, clock, span } from './ui.js';
+import { kindRow } from './kindpick.js';
 
 // kind: 'fresh' (a new moment), 'during' (inside an open passage), 'echo'
 export function keptSheet(app, { passageId, pointId, kind, echoLabel }) {
@@ -35,31 +35,15 @@ export function keptSheet(app, { passageId, pointId, kind, echoLabel }) {
 
   const body = h('div', { class: 'sheet-body' }, caption, h('p', { class: 'sheet-status' }, status, undo));
 
-  // what is this?
+  // what is this? One row that opens the menu of non-ordinary states.
   let echoToggle = null;
   if (kind === 'fresh') {
-    const input = h('input', {
-      class: 'name-input', type: 'text', placeholder: 'Name it, if it has a name', 'aria-label': 'What is this?',
-      maxlength: '60', autocomplete: 'off', autocapitalize: 'sentences', enterkeyhint: 'done',
-      oninput: () => { namePassage(state, passageId, input.value); sync(); app.saveSoon(); },
-      onkeydown: e => { if (e.key === 'Enter') input.blur(); },
-    });
-    const names = recentNames(state, 6);
-    const chips = names.length
-      ? h('div', { class: 'chips' }, names.map(n => h('button', { class: 'chip', type: 'button', onclick: () => {
-        input.value = n;
-        namePassage(state, passageId, n);
-        sync();
-        app.saveSoon();
-      } }, n)))
-      : null;
     echoToggle = h('button', { class: 'toggle', type: 'button', 'aria-pressed': 'false', hidden: true, onclick: () => {
       setEcho(state, passageId, !passage.echo);
       sync();
       app.saveSoon();
     } }, h('span', { class: 'toggle-mark' }), 'Ask me again in a day, a week, a month and three months');
-    body.append(input);
-    if (chips) body.append(chips);
+    body.append(kindRow(app, passage, { showName: true, onChange: () => sync() }).el);
   }
 
   // strings

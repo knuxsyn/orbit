@@ -7,6 +7,7 @@ import { palette } from './color.js';
 import { Vault, askToPersist } from './store.js';
 import { Field } from './field.js';
 import { Score } from './sound.js';
+import { voiceFor } from './tuning.js';
 import { keptSheet } from './sheet.js';
 import { skyView, passageView, vaultView, lockedView } from './views.js';
 import { sampleState } from './demo.js';
@@ -86,6 +87,18 @@ const app = {
     if (!due) return;
     this.ui.echo = { passageId, key, label: due.label, name: due.passage.name || 'Unnamed passage' };
     this.go('#');
+  },
+
+  // A named substance has a sound of its own. It plays for check-ins made
+  // inside that passage and for its echoes.
+  hearKind(kind) {
+    const voice = voiceFor(kind);
+    if (voice) this.score.sample(voice);
+  },
+
+  voiceNow() {
+    const passage = this.ui.echo ? findPassage(this.state, this.ui.echo.passageId) : openPassage(this.state);
+    return voiceFor(passage?.kind);
   },
 
   // the score: on unless you have switched it off
@@ -239,7 +252,7 @@ const app = {
 
   async start() {
     this.field = new Field($('field'), {
-      onStart: dims => { this.ui.holding = true; this.liveText = ''; this.score.begin(dims); this.home(); },
+      onStart: dims => { this.ui.holding = true; this.liveText = ''; this.score.setVoice(this.voiceNow()); this.score.begin(dims); this.home(); },
       onLive: (dims, formed) => {
         this.theme(dims);
         this.score.follow(dims);

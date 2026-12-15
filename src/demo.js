@@ -2,7 +2,8 @@
 // generated here, held in memory only, and never saved. Deterministic, so the
 // sample sky looks the same every time.
 
-import { emptyState, addPoint, namePassage, beginPassage, landPassage, updatePoint, DAY } from './model.js';
+import { emptyState, addPoint, namePassage, setKind, beginPassage, landPassage, updatePoint, DAY } from './model.js';
+import { suggest, kindFrom } from './kinds.js';
 
 const HOUR = 36e5;
 
@@ -65,6 +66,8 @@ export function sampleState(now) {
       if (i === 0) {
         id = r.passageId;
         namePassage(s, id, p.name);
+        const what = suggest(p.name)[0];
+        if (what?.exact) setKind(s, id, kindFrom(what.entry, p.name));
         if (p.arc.length > 1) beginPassage(s, id);
       }
       if (i === p.arc.length - 1 && p.arc.length > 1) landPassage(s, id, t);

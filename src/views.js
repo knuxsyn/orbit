@@ -8,6 +8,8 @@ import {
 } from './model.js';
 import { palette, css } from './color.js';
 import { buildCalendar } from './ics.js';
+import { kindRow } from './kindpick.js';
+import { TONES, FAR_TONE, MOLECULES } from './tuning.js';
 import { h, s, orb, orbStops, ago, clock, shortDate, weekday, monthName, span, inTime, signed, giveFile } from './ui.js';
 
 const own = p => p.points.filter(pt => pt.phase !== 'echo');
@@ -240,7 +242,8 @@ export function passageView(app, id) {
     onkeydown: e => { if (e.key === 'Enter') e.target.blur(); },
   });
   view.append(nameInput,
-    h('p', { class: 'soft' }, [weekday(p.startedAt), mine.length > 1 ? span(length) : clock(p.startedAt), p.open ? 'open now' : null].filter(Boolean).join(' · ')));
+    h('p', { class: 'soft' }, [weekday(p.startedAt), mine.length > 1 ? span(length) : clock(p.startedAt), p.open ? 'open now' : null].filter(Boolean).join(' · ')),
+    kindRow(app, p, { onChange: () => app.commit() }).el); // what it is, from the menu
 
   // the arc: each check-in as its own orb, in order
   if (mine.length) {
@@ -420,6 +423,15 @@ export function vaultView(app) {
     h('button', { class: 'toggle', type: 'button', 'aria-pressed': String(app.soundOn), onclick: () => app.setSound(!app.soundOn) },
       h('span', { class: 'toggle-mark' }), 'Play the score'),
     h('p', { class: 'fine' }, 'It also goes quiet whenever your phone is on silent.'));
+
+  // where the notes come from
+  const heardFor = Object.values(MOLECULES).map(m => m.name).filter(n => n !== 'Psilocin').join(', ').replace('Ethanol', 'alcohol');
+  view.append(h('h2', {}, 'Where the notes come from'),
+    h('table', { class: 'shift legend-table' }, h('tbody', {},
+      [...TONES, FAR_TONE].map(t => h('tr', {}, h('th', { scope: 'row' }, `${t.word[0].toUpperCase()}${t.word.slice(1)}`), h('td', {}, `${t.hz} Hz`), h('td', {}, t.meaning))))),
+    h('p', { class: 'fine' }, 'These are the solfeggio tones, with the meanings their tradition gives them. Each plays with its lower octaves and a pure fifth, and beats slowly like a singing bowl: slower when you are still, quicker when you are charged.'),
+    h('p', { class: 'fine' }, `When you name a substance, it adds a chord of its own: the frequencies its molecule absorbs in infrared light, measured in reference spectra and brought down 36 octaves so they can be heard. So far: ${heardFor}. For LSD the chord flutters 15 times a second, the rate one study proposed for its visual trails; for DMT and 2C-B the flutter follows informal reports.`),
+    h('p', { class: 'fine' }, 'No one has shown that any of these tones heals. They are here to give the sound meaning, not to treat anything.'));
 
   // what the numbers are
   view.append(h('h2', {}, 'What Orbit records'),

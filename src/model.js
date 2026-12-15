@@ -2,7 +2,8 @@
 // no DOM, no storage, no clock of its own (callers pass `now`).
 //
 //   state   { v, createdAt, passages[] }
-//   passage { id, name, startedAt, endedAt, open, echo, points[] }
+//   passage { id, name, kind, startedAt, endedAt, open, echo, points[] }
+//   kind    { family, type, details, raw }   what it was, if said (see kinds.js)
 //   point   { id, t, phase, echoKey, tone, charge, far, open, clear, pull, note }
 //
 // Every dimension is 0..100, or null when it was not answered. Null is never
@@ -83,7 +84,7 @@ export function addPoint(state, { dims, now, echoOf = null }) {
     return { passageId: open.id, pointId: pt.id };
   }
   const pt = makePoint(dims, now, 'pulse');
-  const p = { id: newId(), name: null, startedAt: now, endedAt: now, open: false, echo: false, points: [pt] };
+  const p = { id: newId(), name: null, kind: null, startedAt: now, endedAt: now, open: false, echo: false, points: [pt] };
   state.passages.push(p);
   return { passageId: p.id, pointId: pt.id };
 }
@@ -114,6 +115,22 @@ export function namePassage(state, passageId, name) {
   if (!p) return;
   const clean = (name || '').trim().slice(0, 60);
   p.name = clean || null;
+}
+
+// What the passage was. Kept to known fields; anything else is dropped.
+const KIND_DETAILS = { group: 'string', amount: 'number', unit: 'string', route: 'string', unsure: 'boolean', minutes: 'number' };
+export function setKind(state, passageId, kind) {
+  const p = findPassage(state, passageId);
+  if (!p) return;
+  if (!kind || typeof kind.type !== 'string' || typeof kind.family !== 'string') { p.kind = null; return; }
+  const details = {};
+  for (const [k, type] of Object.entries(KIND_DETAILS)) {
+    const v = kind.details?.[k];
+    if (typeof v !== type || (type === 'number' && !(Number.isFinite(v) && v >= 0))) continue;
+    details[k] = type === 'string' ? v.slice(0, 40) : v;
+  }
+  if (details.amount === undefined) delete details.unit; // a unit with no amount says nothing
+  p.kind = { family: kind.family.slice(0, 24), type: kind.type.slice(0, 60), details, raw: String(kind.raw ?? '').trim().slice(0, 60) };
 }
 
 export function setEcho(state, passageId, on) {
