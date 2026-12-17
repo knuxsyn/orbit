@@ -2,7 +2,9 @@
 // generated here, held in memory only, and never saved. Deterministic, so the
 // sample sky looks the same every time.
 
-import { emptyState, addPoint, namePassage, setKind, beginPassage, landPassage, updatePoint, setMatch, DAY, INSTRUMENT } from './model.js';
+import {
+  emptyState, addPoint, namePassage, setKind, beginPassage, landPassage, updatePoint, setMatch, answerDeep, seenDeep, DAY, INSTRUMENT,
+} from './model.js';
 import { suggest, kindFrom } from './kinds.js';
 
 const HOUR = 36e5;
@@ -117,6 +119,40 @@ export function sampleState(now) {
       if (m && passage?.points[i]) setMatch(s, passage.id, passage.points[i].id, { trails: m[0], symmetry: m[1], curve: m[2] });
     });
   }
+
+  // Two sample deep reports: one finished and followed at two echoes, one stopped partway.
+  const report = (name, at, answers, skipped = []) => {
+    const passage = s.passages.find(x => x.name === name);
+    const echo = passage?.points.find(pt => pt.echoKey === at);
+    if (!passage || (at !== 'after' && !echo)) return;
+    const t = at === 'after' ? passage.endedAt + 2 * HOUR : echo.t + 5 * 60e3;
+    const meta = { now: t, v: INSTRUMENT, tz: -new Date(t).getTimezoneOffset() };
+    for (const [key, value] of Object.entries(answers)) answerDeep(s, passage.id, at, key, value, meta);
+    seenDeep(s, passage.id, at, skipped, meta);
+  };
+  report('Mushrooms, 2 g', 'after', {
+    free_text: 'The walls breathed, and then there was no one watching them. I laughed, cried, and came back slowly. It felt like being shown how hard I hold on.',
+    ego_dissolution: 8, absorption: 9, time_distortion: 9, time_direction: 'timeless',
+    connectedness_self: 7, connectedness_others: 8, connectedness_world: 10,
+    insightfulness: 8, noetic: 7, sacredness: 6,
+    challenge_emotional: 5, challenge_bodily: 3, challenge_destabilising: 4,
+    challenge_text: 'An hour in I was sure I had broken something for good. It passed when I lay down.',
+  }, ['residual_text']);
+  report('Mushrooms, 2 g', '1d', {
+    unfolding_text: 'Quieter. I keep noticing my shoulders drop.',
+    connectedness_self: 8, connectedness_others: 8, connectedness_world: 7, insightfulness: 6, noetic: 6,
+    challenge_emotional: 2, challenge_destabilising: 1,
+  }, ['residual_text']);
+  report('Mushrooms, 2 g', '1w', {
+    unfolding_text: 'The glow has faded. The slower mornings have not.',
+    connectedness_self: 7, connectedness_others: 6, connectedness_world: 6, insightfulness: 5, noetic: 5,
+    challenge_emotional: 2, challenge_destabilising: 0,
+  }, ['residual_text']);
+  report('Breathwork', 'after', {
+    free_text: 'Hands went stiff, then a wave of heat, then tears I did not expect.',
+    ego_dissolution: 4, absorption: 8, time_distortion: 5, time_direction: 'slower',
+    connectedness_others: 6, connectedness_world: 6,
+  }, ['connectedness_self']);
 
   s.passages.sort((a, b) => a.startedAt - b.startedAt);
   return s;

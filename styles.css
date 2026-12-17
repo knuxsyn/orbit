@@ -135,15 +135,25 @@ a { color: inherit; text-underline-offset: 0.22em; text-decoration-thickness: 1p
   min-width: 64px;
 }
 #nav a:last-child { text-align: right; }
+#nav a:nth-child(2):not(:last-child) { text-align: center; color: var(--ink-soft); } /* Support: always one tap away */
 @media (hover: hover) { #nav a:hover { text-decoration: underline; } }
 
-.echo-call {
+/* the quiet lines above the links: an offer to go deeper, and an echo that is due */
+#calls {
   position: absolute;
-  left: 50%;
-  translate: -50% 0;
+  left: var(--gutter);
+  right: var(--gutter);
   bottom: calc(var(--safe-b) + 76px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+.echo-call {
   width: max-content;
-  max-width: calc(100% - 2 * var(--gutter));
+  max-width: 100%;
+  pointer-events: auto;
   background: var(--deep);
   text-align: left;
   line-height: 1.25;
@@ -380,6 +390,11 @@ textarea { resize: none; overflow: hidden; field-sizing: content; }
 @keyframes arrive { from { opacity: 0; transform: translateY(14px); } }
 
 .back { display: inline-flex; align-items: center; gap: 10px; min-height: 48px; padding-right: 16px; text-decoration: none; color: var(--ink-soft); }
+button.back { padding-left: 0; border: 0; background: none; font: inherit; }
+/* the top of a view: the way back, and the way to support */
+.top-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.support-link { display: inline-flex; align-items: center; min-height: 48px; padding-left: 16px; font-size: 15px; color: var(--ink-soft); text-decoration: none; }
+@media (hover: hover) { .support-link:hover { color: var(--ink); text-decoration: underline; } }
 @media (hover: hover) { .back:hover { color: var(--ink); } }
 
 .view h1, .title-input { font-size: clamp(40px, 12vw, 56px); font-weight: 400; line-height: 1.05; letter-spacing: -0.022em; margin-top: 10px; }
@@ -492,6 +507,71 @@ input.title-input:focus-visible { padding-bottom: 3px; }
 #toast.show { opacity: 1; translate: -50% 0; }
 
 .noscript { position: fixed; inset: auto var(--gutter) 40%; font-size: 20px; }
+
+/* ---- the deep report ------------------------------------------------------ */
+/* One short screen at a time. The support bar stays at the top of the screen. */
+
+a.what { color: inherit; text-decoration: none; }
+.deep-head { display: flex; align-items: center; gap: 14px; margin-top: 18px; }
+.deep-orb { display: grid; place-items: center; width: 58px; height: 58px; animation: breathe 7s ease-in-out infinite; }
+@keyframes breathe { 50% { transform: scale(1.09); } }
+.deep-dots { display: flex; gap: 8px; margin: 22px 0 0; padding: 0; list-style: none; }
+.deep-dots li { width: 24px; height: 3px; border-radius: 2px; background: var(--line); }
+.deep-dots .done { background: var(--ink-soft); }
+.deep-dots .here { background: var(--orb); }
+.view.deep h1 { margin-top: 16px; font-size: clamp(34px, 10vw, 46px); outline: none; }
+.view.deep h1 + .soft { margin-top: 8px; }
+.deep-item { margin-top: 36px; }
+.deep-q { font-size: 19px; line-height: 1.38; text-wrap: pretty; }
+.view.deep > .deep-q { margin-top: 24px; }
+.deep-meta { display: flex; justify-content: flex-end; align-items: center; gap: 16px; min-height: 34px; }
+.deep-val { font-size: 26px; line-height: 1; font-variant-numeric: tabular-nums; }
+.deep-clear { min-height: 34px; font-size: 15px; }
+.deep .string { margin-top: 0; }
+.deep .string-ends { gap: 16px; }
+.deep .string-ends span { max-width: 47%; line-height: 1.3; }
+.deep .string-ends span:last-child { text-align: right; }
+.deep-way { margin-top: 22px; }
+.deep-words { margin-top: 12px; }
+.care { margin-top: 26px; padding: 16px 0; border-block: 1px solid var(--line); font-size: 19px; line-height: 1.42; }
+.deep-actions { display: flex; gap: 10px; margin-top: 46px; }
+.deep-actions .btn { flex: 1; }
+.deep-foot { display: flex; flex-wrap: wrap; gap: 4px 26px; margin-top: 8px; }
+.support-bar {
+  position: sticky;
+  top: calc(var(--safe-t) + 8px);
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 46px;
+  padding: 0 20px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--deep) 88%, transparent);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  color: var(--ink-soft);
+  font-size: 15px;
+  text-decoration: none;
+}
+.support-go { color: var(--ink); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 0.22em; }
+
+/* on the passage page: then and now, and what was said */
+.table-scroll { margin-top: 18px; overflow-x: auto; }
+.deep-table { margin-top: 0; }
+.deep-table thead th:not(:first-child), .deep-table td { width: 3.9em; padding-left: 10px; white-space: nowrap; }
+.deep-table td { color: var(--ink); }
+.deep-said { margin-top: 20px; }
+
+/* support */
+.people { margin: 0; padding: 0; list-style: none; }
+.people li { padding: 18px 0; border-bottom: 1px solid var(--line); }
+.people-name { font-size: 19px; }
+.people .btn-row { margin-top: 12px; gap: 10px; }
+.people .btn { min-height: 46px; padding: 0 20px; }
+.people + p { margin-top: 22px; }
 
 /* ---- less motion ---------------------------------------------------------- */
 

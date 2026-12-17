@@ -5,6 +5,7 @@
 import {
   DIMS, DIM_INFO, DAY, ECHOES, echoSchedule, groundPoints, groundShift, passageShift, pullOf, wordFor, describe,
   namePassage, removePassage, removePoint, setEcho, timelapseOf, matchWords, howWords, captureStats, seconds, INSTRUMENT,
+  deepOf, deepProgress, deepTable,
 } from './model.js';
 import { palette, css } from './color.js';
 import { buildCalendar } from './ics.js';
@@ -16,12 +17,17 @@ const own = p => p.points.filter(pt => pt.phase !== 'echo');
 const peak = p => own(p).reduce((a, b) => ((b.far ?? 0) > (a.far ?? 0) ? b : a), own(p)[0]);
 const isBody = p => Boolean(p.name) || own(p).length > 1;
 const title = p => p.name || (own(p).length > 1 ? 'Unnamed passage' : 'Quiet check-in');
+export const passageTitle = title;
 
-function back(label, href) {
-  return h('a', { class: 'back', href },
-    s('svg', { viewBox: '0 0 12 20', width: '9', height: '15', 'aria-hidden': 'true' },
-      s('path', { d: 'M10 2 2 10l8 8', fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })),
-    label);
+// The top of every view: the way back, and the way to support. (The deep
+// report leaves the link out: it keeps a support bar on screen instead.)
+export function back(label, href, support = true) {
+  return h('div', { class: 'top-row' },
+    h('a', { class: 'back', href },
+      s('svg', { viewBox: '0 0 12 20', width: '9', height: '15', 'aria-hidden': 'true' },
+        s('path', { d: 'M10 2 2 10l8 8', fill: 'none', stroke: 'currentColor', 'stroke-width': '2', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' })),
+      label),
+    support ? h('a', { class: 'support-link', href: '#support' }, 'Support') : null);
 }
 
 function sampleBanner(app) {
@@ -284,9 +290,40 @@ export function passageView(app, id) {
           h('td', {}, shift.before[d]), h('td', {}, shift.after[d]), h('td', { class: 'delta' }, signed(shift.deltas[d])))))));
   }
 
+  // deeper: the optional report, about the experience and then at each answered echo
+  const schedule = echoSchedule(p, now);
+  view.append(h('h2', {}, 'Deeper'));
+  if (p.open) {
+    view.append(h('p', {}, 'The deep report opens once you land.'));
+  } else {
+    const row = (at, label, fresh) => {
+      const g = deepProgress(p, at);
+      const hint = deepOf(p, at) ? `${g.answered} of ${g.of} answered. Tap to ${g.seen < g.of ? 'go on' : 'change'}.` : fresh;
+      return h('a', { class: 'what match-row', href: `#deep/${p.id}/${at}` }, h('span', { class: 'what-label' }, label), h('span', { class: 'what-hint' }, hint));
+    };
+    const answered = schedule.filter(e => e.status === 'done');
+    view.append(row('after', 'About the experience', 'Twelve questions and your own words. Skip anything.'),
+      ...answered.map(e => row(e.key, capital(e.label), 'How the last few days have been. Seven questions.')));
+
+    const table = deepTable(p);
+    if (table) {
+      const cell = v => (v === null ? h('td', { 'aria-label': 'left unanswered' }, '–') : h('td', {}, v ?? ''));
+      const head = h('tr', {}, h('th', { scope: 'col' }, ''), table.columns.map(c => h('th', { scope: 'col' }, c.label)));
+      const body = table.rows.map(r => h('tr', {}, h('th', { scope: 'row' }, r.label), r.values.map(cell)));
+      view.append(h('div', { class: 'table-scroll' }, h('table', { class: 'shift deep-table' }, h('thead', {}, head), h('tbody', {}, body))),
+        h('p', { class: 'fine' }, 'Each is from 0 to 10. A dash is a question you left.'));
+    }
+    const said = [['free_text', 'In your own words'], ['unfolding_text', 'Since then'], ['challenge_text', 'The difficult part'], ['residual_text', 'What the scales missed']];
+    for (const at of ['after', ...ECHOES.map(e => e.key)]) {
+      const a = deepOf(p, at)?.a;
+      if (!a) continue;
+      const when = at === 'after' ? '' : `, ${ECHOES.find(e => e.key === at).label}`;
+      for (const [k, label] of said) if (a[k]) view.append(h('p', { class: 'point-when deep-said' }, `${label}${when}`), h('p', { class: 'note' }, a[k]));
+    }
+  }
+
   // echoes
   view.append(h('h2', {}, 'Echoes'));
-  const schedule = echoSchedule(p, now);
   if (p.open) {
     view.append(h('p', {}, 'Echoes begin once you land.'),
       h('p', {}, h('button', { class: 'btn', onclick: () => app.land(p.id, { watch: false }) }, 'Land without a check-in')));
@@ -338,7 +375,7 @@ export function passageView(app, id) {
 }
 
 // A destructive action that needs two taps, with no dialog.
-function confirmButton(label, confirm, action) {
+export function confirmButton(label, confirm, action) {
   let armed = false, timer;
   const b = h('button', { class: 'link quiet-link', type: 'button' }, label);
   b.addEventListener('click', () => {
@@ -469,6 +506,8 @@ export function vaultView(app) {
     h('table', { class: 'shift legend-table' }, h('tbody', {},
       [...DIMS, 'pull'].map(d => h('tr', {}, h('th', { scope: 'row' }, DIM_INFO[d].label), h('td', {}, `${DIM_INFO[d].low} to ${DIM_INFO[d].high}`))))),
     h('p', { class: 'fine' }, 'Each is a number from 0 to 100, with the time, and any name or words you add. A question you skip is stored as unanswered, never as a middle value.'));
+
+  view.append(h('p', {}, 'The deep report is optional: twelve questions from 0 to 10 and your own words, offered when a passage lands, and again more briefly at an echo. A question you leave is stored as left. The questions come from a longer research question set and are kept word for word, so an answer means the same here as it does there.'));
 
   // how each one was made
   const note = (name, text) => h('tr', {}, h('th', { scope: 'row' }, name), h('td', {}, text));

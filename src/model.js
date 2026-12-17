@@ -2,10 +2,11 @@
 // no DOM, no storage, no clock of its own (callers pass `now`).
 //
 //   state   { v, createdAt, passages[] }
-//   passage { id, name, kind, startedAt, endedAt, open, echo, points[] }
+//   passage { id, name, kind, startedAt, endedAt, open, echo, points[], deep[] }
 //   kind    { family, type, details, raw }   what it was, if said (see kinds.js)
 //   point   { id, t, phase, echoKey, tone, charge, far, open, clear, pull, note, match, how }
 //   how     { v, tz, by, holdMs, farHeld, sound, reduced }   how it was made (see INSTRUMENT)
+//   deep    { id, at, set, v, tz, startedAt, t, a }          a deep report (see DEEP_ITEMS)
 //
 // Every dimension is 0..100, or null when it was not answered. Null is never
 // replaced with a default: a skipped question must not look like a 50.
@@ -17,7 +18,7 @@ const HOUR = 36e5;
 // same number as VERSION in sw.js (a test holds them together): raise both
 // with every release, so a number can always be traced to the exact gesture,
 // picture and sound that produced it.
-export const INSTRUMENT = 6;
+export const INSTRUMENT = 7;
 
 export const DIMS = ['tone', 'charge', 'far', 'open', 'clear'];
 
@@ -424,6 +425,191 @@ export function matchWords(match) {
   if (match.symmetry !== null && match.symmetry !== undefined) parts.push(FOLD_WORDS[foldOf(match.symmetry)]);
   if (match.curve !== null && match.curve !== undefined) parts.push(CURVE_WORDS[bucket(match.curve)]);
   return parts.join(', ');
+}
+
+// ---- the deep report --------------------------------------------------------
+//
+// Optional depth for a passage. The questions are a curated part of a longer
+// research question set (version DEEP_SET), kept word for word and on its own
+// scale, 0 to 10, so an answer here means what it means there. Kept: what a
+// person can watch change in themselves over time. Left out: what the gesture
+// already says (how intense, how pleasant, how activated, how clear) and what
+// Match it already draws (how perception changed).
+//
+// A report belongs to a passage and to one moment, `at`:
+//   'after'              about the experience itself, once it has landed
+//   '1d' '1w' '1m' '3m'  about the last few days, when that echo is answered
+//
+//   report { id, at, set, v, tz, startedAt, t, a }
+//   a      { item: 0..10 | null, time_direction: one of DEEP_TIME | null, *_text: string | null }
+//
+// In `a`, null means the question was shown and left; a key that is missing
+// means it was never shown. Neither is ever filled in with a middle value.
+
+export const DEEP_SET = '0.3';
+export const DEEP_TIME = ['slower', 'faster', 'timeless', 'fragmented'];
+export const CARE_AT = 8; // "losing footing" at or above this brings the calm note
+export const HARD_AT = 4; // any difficulty at or above this asks about the hard part
+const OFFER_FOR = 2 * DAY; // how long the field goes on offering a report
+const FAR_OUT = 60; // a single check-in this far out is worth saying more about
+const STRONG_PULL = 60; // and so is an echo that still pulls this hard
+const TEXT_MAX = 4000;
+
+const NOT_AT_ALL = { low: 'not at all', high: 'overwhelmingly' };
+const APART = { low: 'isolated/separate', high: 'complete unity' };
+
+export const DEEP_ITEMS = {
+  ego_dissolution: { label: 'Sense of self', prompt: 'How much did your usual sense of being a separate self loosen or dissolve?', low: 'fully intact ordinary self', high: 'complete dissolution, no self-boundary' },
+  absorption: { label: 'Absorption', prompt: 'How absorbed or immersed were you — how much did the rest of the world drop away?', low: 'not at all, easily distracted', high: 'totally absorbed' },
+  time_distortion: { label: 'Time', prompt: 'How altered was your sense of time?', low: 'normal', high: 'completely altered/timeless' },
+  connectedness_self: { label: 'To yourself', prompt: 'How connected did you feel to yourself — your body, emotions and inner life?', ...APART },
+  connectedness_others: { label: 'To other people', prompt: 'How connected did you feel to other people?', ...APART },
+  connectedness_world: { label: 'To the world', prompt: 'How connected did you feel to the world around you — nature, the world, or everything?', ...APART },
+  insightfulness: { label: 'Insight', prompt: 'How much did you understand something about yourself or your life that you hadn’t understood before?', low: 'flat, nothing meant anything', high: 'everything charged with meaning' },
+  noetic: { label: 'Known as true', prompt: 'How much did it feel like you came to know something true about reality — not as a thought, but as direct knowledge?', low: 'not at all', high: 'completely' },
+  sacredness: { label: 'Sacred', prompt: 'How much did it feel sacred?', low: 'not at all', high: 'profoundly sacred' },
+  challenge_emotional: { label: 'Emotional difficulty', prompt: 'How much fear, anxiety, grief, sadness, shame or despair was there?', ...NOT_AT_ALL },
+  challenge_bodily: { label: 'Bodily difficulty', prompt: 'How much nausea, pain, pressure, or feeling physically unwell was there?', ...NOT_AT_ALL },
+  challenge_destabilising: { label: 'Losing footing', prompt: 'How much was there a sense that something was going wrong, that you were losing your mind, that you weren’t safe, that you were cut off from everything, or that you or something in you was dying?', ...NOT_AT_ALL },
+};
+
+export const DEEP_TEXTS = {
+  free_text: 'Before any further rating: describe it in your own words. Take as long as you like. Anything that stands out — sensations, emotions, thoughts, images, sense of self, time, the world.',
+  unfolding_text: 'Since the experience, has anything unfolded from it — changes in how you feel, think, relate, or act? Anything that faded?',
+  challenge_text: 'Would you say more about the difficult part?',
+  residual_text: 'Anything the scales missed?',
+};
+
+// One screen at a time. `text` opens a screen with own words; `hard` is asked
+// only when a difficulty reached HARD_AT; `last` closes the report.
+const DIFFICULT = ['challenge_emotional', 'challenge_bodily', 'challenge_destabilising'];
+const DEEP_AFTER = [
+  { title: 'In your own words', text: 'free_text' },
+  { title: 'Self', items: ['ego_dissolution', 'absorption', 'time_distortion'] },
+  { title: 'Connection', items: ['connectedness_self', 'connectedness_others', 'connectedness_world'] },
+  { title: 'Meaning', items: ['insightfulness', 'noetic', 'sacredness'] },
+  { title: 'Difficulty', items: DIFFICULT, hard: 'challenge_text', last: 'residual_text' },
+];
+const DEEP_NOW = [
+  { title: 'Since then', text: 'unfolding_text' },
+  { title: 'Connection', items: ['connectedness_self', 'connectedness_others', 'connectedness_world'] },
+  { title: 'Meaning', items: ['insightfulness', 'noetic'] },
+  { title: 'Difficulty', items: ['challenge_emotional', 'challenge_destabilising'], hard: 'challenge_text', last: 'residual_text' },
+];
+const DEEP_AT = ['after', ...ECHOES.map(e => e.key)];
+
+export function deepForm(at) {
+  return at === 'after' ? DEEP_AFTER : DEEP_NOW;
+}
+
+export function deepRatings(at) {
+  return deepForm(at).flatMap(screen => screen.items || []);
+}
+
+// every key a screen may store, in the order it asks
+export function screenKeys(screen) {
+  const items = screen.items || [];
+  return [screen.text, ...items, items.includes('time_distortion') ? 'time_direction' : null, screen.hard, screen.last].filter(Boolean);
+}
+
+export function deepOf(passage, at) {
+  return (Array.isArray(passage?.deep) && passage.deep.find(r => r && r.at === at && r.a && typeof r.a === 'object')) || null;
+}
+
+// meta: { now, v, tz }, read by the caller as the report is first touched
+function reportFor(state, passageId, at, meta) {
+  const p = findPassage(state, passageId);
+  if (!p || !DEEP_AT.includes(at)) return null;
+  let r = deepOf(p, at);
+  if (!r) {
+    const whole = v => (Number.isFinite(v) ? Math.round(v) : null);
+    r = { id: newId(), at, set: DEEP_SET, v: whole(meta.v), tz: whole(meta.tz), startedAt: meta.now, t: meta.now, a: {} };
+    if (!Array.isArray(p.deep)) p.deep = [];
+    p.deep.push(r);
+  }
+  return r;
+}
+
+export function answerDeep(state, passageId, at, key, value, meta) {
+  if (!DEEP_AT.includes(at) || !deepForm(at).some(screen => screenKeys(screen).includes(key))) return;
+  let kept;
+  if (key in DEEP_ITEMS) kept = Number.isFinite(value) ? Math.max(0, Math.min(10, Math.round(value))) : null;
+  else if (key === 'time_direction') {
+    if (value !== null && !DEEP_TIME.includes(value)) return;
+    kept = value;
+  } else kept = String(value ?? '').trim().slice(0, TEXT_MAX) || null;
+  const r = reportFor(state, passageId, at, meta);
+  if (!r) return;
+  r.a[key] = kept;
+  // which way time went is only a question while time was altered at all
+  if (key === 'time_distortion' && !kept && 'time_direction' in r.a) r.a.time_direction = null;
+  r.t = meta.now;
+}
+
+// These questions were on screen. Any left unanswered are stored as skipped.
+export function seenDeep(state, passageId, at, keys, meta) {
+  const allowed = deepForm(at).flatMap(screenKeys);
+  const r = reportFor(state, passageId, at, meta);
+  if (!r) return;
+  for (const k of keys) {
+    if (!allowed.includes(k) || k in r.a) continue;
+    r.a[k] = null;
+    r.t = meta.now; // reading back through a finished report changes nothing
+  }
+}
+
+export function removeDeep(state, passageId, at) {
+  const p = findPassage(state, passageId);
+  if (p && Array.isArray(p.deep)) p.deep = p.deep.filter(r => r?.at !== at);
+}
+
+export function deepProgress(passage, at) {
+  const a = deepOf(passage, at)?.a || {};
+  const keys = deepRatings(at);
+  return { answered: keys.filter(k => typeof a[k] === 'number').length, seen: keys.filter(k => k in a).length, of: keys.length };
+}
+
+export function needsCare(report) {
+  return (report?.a?.challenge_destabilising ?? 0) >= CARE_AT;
+}
+
+export function wasHard(report) {
+  return DIFFICULT.some(k => (report?.a?.[k] ?? 0) >= HARD_AT);
+}
+
+// When the field should offer a report. Only ever about the most recent
+// check-in, so the offer ends by itself with the next one, and only when
+// something in what was just done gives a reason:
+//   'landed'   a passage with more than one check-in has just landed
+//   'far'      a single check-in went far out
+//   'matched'  a single check-in was matched (it was already being described)
+//   'pull'     an echo was answered and it still pulls strongly
+export function deepOffer(state, now) {
+  let last = null, passage = null;
+  for (const p of state.passages) for (const pt of p.points) if (!last || pt.t > last.t) { last = pt; passage = p; }
+  if (!last || passage.open) return null;
+  const at = last.phase === 'echo' ? last.echoKey : 'after';
+  const since = at === 'after' ? Math.max(last.t, passage.endedAt ?? 0) : last.t;
+  if (now - since > OFFER_FOR || !DEEP_AT.includes(at) || deepOf(passage, at)) return null;
+  let reason = null;
+  if (at !== 'after') reason = (last.pull ?? 0) >= STRONG_PULL ? 'pull' : null;
+  else if (ownPoints(passage).length > 1) reason = 'landed';
+  else if ((last.far ?? 0) >= FAR_OUT) reason = 'far';
+  else if (last.match) reason = 'matched';
+  return reason ? { passageId: passage.id, at, reason } : null;
+}
+
+// Then and now: every rating anyone has seen, after and at each echo, in the
+// order they happened. A value is a number, null (skipped), or undefined
+// (never asked at that moment).
+const DEEP_COLUMN = { after: 'After', '1d': '1 day', '1w': '1 week', '1m': '1 month', '3m': '3 months' };
+export function deepTable(passage) {
+  const reports = DEEP_AT.map(at => deepOf(passage, at)).filter(Boolean);
+  const rows = deepRatings('after')
+    .filter(key => reports.some(r => key in r.a))
+    .map(key => ({ key, label: DEEP_ITEMS[key].label, values: reports.map(r => r.a[key]) }));
+  if (!rows.length) return null;
+  return { columns: reports.map(r => ({ at: r.at, label: DEEP_COLUMN[r.at] })), rows };
 }
 
 // ---- how it was made ------------------------------------------------------

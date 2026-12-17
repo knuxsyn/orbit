@@ -2,7 +2,7 @@
 
 import {
   addPoint, autoClose, dueEchoes, lastPoint, openPassage, landPassage, findPassage, describe,
-  threadOf, replayOf, timelapseOf, DAY, INSTRUMENT,
+  threadOf, replayOf, timelapseOf, deepOffer, DAY, INSTRUMENT,
 } from './model.js';
 import { palette } from './color.js';
 import { Vault, askToPersist } from './store.js';
@@ -11,6 +11,8 @@ import { Score } from './sound.js';
 import { voiceFor } from './tuning.js';
 import { keptSheet } from './sheet.js';
 import { skyView, passageView, vaultView, lockedView, stepWords } from './views.js';
+import { deepView } from './deep.js';
+import { supportView } from './support.js';
 import { sampleState } from './demo.js';
 import { ago, span } from './ui.js';
 
@@ -18,14 +20,14 @@ const $ = id => document.getElementById(id);
 const root = document.documentElement;
 const el = {
   home: $('home'), line: $('now-line'), sub: $('now-sub'), action: $('top-action'),
-  echo: $('echo-line'), panel: $('panel'), sheetHost: $('sheet-host'), toast: $('toast'), theme: $('theme-color'),
+  echo: $('echo-line'), offer: $('deep-line'), panel: $('panel'), sheetHost: $('sheet-host'), toast: $('toast'), theme: $('theme-color'),
 };
 
 const app = {
   vault: new Vault(),
   field: null,
   score: new Score(),
-  ui: { range: 90, echo: null, sheet: false, holding: false, replay: null, matching: false },
+  ui: { range: 90, echo: null, sheet: false, holding: false, replay: null, matching: false, deep: null },
   get state() { return this.vault.state; },
   now: () => Date.now(),
 
@@ -244,8 +246,13 @@ const app = {
   // ---- drawing the chrome ------------------------------------------------
 
   route() {
-    if (this.vault.locked) return { view: 'locked' };
     const hash = location.hash.slice(1);
+    if (hash === 'support') return { view: 'support' }; // open to anyone, locked or not
+    if (this.vault.locked) return { view: 'locked' };
+    if (hash.startsWith('deep/')) {
+      const [, pid, at] = hash.split('/');
+      return { view: 'deep', id: `${pid}/${at}`, pid, at };
+    }
     if (hash === 'sky') return { view: 'sky' };
     if (hash === 'vault') return { view: 'vault' };
     if (hash.startsWith('passage/')) return { view: 'passage', id: hash.slice(8) };
@@ -269,7 +276,8 @@ const app = {
       el.panel.replaceChildren();
     } else {
       const tree = r.view === 'sky' ? skyView(this) : r.view === 'vault' ? vaultView(this)
-        : r.view === 'passage' ? passageView(this, r.id) : lockedView(this);
+        : r.view === 'passage' ? passageView(this, r.id) : r.view === 'deep' ? deepView(this, r.pid, r.at)
+          : r.view === 'support' ? supportView(this) : lockedView(this);
       if (same) tree.classList.add('still');
       el.panel.replaceChildren(tree);
       el.panel.hidden = false;
@@ -299,7 +307,7 @@ const app = {
       el.line.textContent = 'Match it.';
       el.sub.textContent = 'Make it look and sound like it did.';
       el.action.hidden = true;
-      el.echo.hidden = true;
+      el.echo.hidden = el.offer.hidden = true;
       return;
     }
 
@@ -311,7 +319,7 @@ const app = {
       el.action.hidden = false;
       el.action.textContent = 'Stop';
       el.action.onclick = () => this.field.stop();
-      el.echo.hidden = true;
+      el.echo.hidden = el.offer.hidden = true;
       return;
     }
 
@@ -343,12 +351,26 @@ const app = {
     el.action.hidden = !action;
     if (action) { el.action.textContent = action[0]; el.action.onclick = action[1]; }
 
+    // Two quiet lines above the links. An echo that is due:
     const due = echo ? [] : dueEchoes(state, now);
     el.echo.hidden = !due.length;
     if (due.length) {
       const d = due[0];
       el.echo.textContent = `An echo is waiting: ${d.passage.name || 'unnamed passage'}, ${d.label}`;
       el.echo.onclick = () => this.answerEcho(d.passage.id, d.key);
+    }
+    // and an offer to go deeper, when what was just done gives a reason (see deepOffer).
+    const offer = echo ? null : deepOffer(state, now);
+    el.offer.hidden = !offer;
+    if (offer) {
+      const name = findPassage(state, offer.passageId).name;
+      el.offer.textContent = {
+        landed: `${name || 'That passage'} has landed. Go deeper?`,
+        far: 'That went far out. Go deeper?',
+        matched: 'You matched that one. Go deeper?',
+        pull: `${name || 'That passage'} still pulls. How is it now?`,
+      }[offer.reason];
+      el.offer.onclick = () => this.go(`#deep/${offer.passageId}/${offer.at}`);
     }
   },
 

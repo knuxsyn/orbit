@@ -40,30 +40,30 @@ function add(el, children) {
 // A line you touch to place a bead: low word at one end, high word at the
 // other. Untouched it holds no value at all, and looks like it.
 
-export function string({ name, low, high, value = null, onInput }) {
+export function string({ name, low, high, value = null, onInput, max = 100 }) {
   const bead = h('div', { class: 'string-bead' });
   const track = h('div', {
     class: 'string-track', role: 'slider', tabindex: '0',
-    'aria-label': `${name}: from ${low} to ${high}`, 'aria-valuemin': '0', 'aria-valuemax': '100',
+    'aria-label': `${name}: from ${low} to ${high}`, 'aria-valuemin': '0', 'aria-valuemax': String(max),
   }, h('div', { class: 'string-line' }), bead);
   const el = h('div', { class: 'string' }, track, h('div', { class: 'string-ends' }, h('span', {}, low), h('span', {}, high)));
 
   let current = value;
   const show = () => {
     el.dataset.set = current === null ? 'no' : 'yes';
-    bead.style.left = `calc(12px + (100% - 24px) * ${(current ?? 50) / 100})`;
+    bead.style.left = `calc(12px + (100% - 24px) * ${(current ?? max / 2) / max})`;
     if (current === null) { track.removeAttribute('aria-valuenow'); track.setAttribute('aria-valuetext', 'not answered'); }
     else { track.setAttribute('aria-valuenow', String(current)); track.removeAttribute('aria-valuetext'); }
   };
   const set = (v, quiet) => {
-    current = v === null ? null : Math.max(0, Math.min(100, Math.round(v)));
+    current = v === null ? null : Math.max(0, Math.min(max, Math.round(v)));
     show();
     if (!quiet) onInput?.(current);
   };
   const fromPointer = e => {
     const r = track.getBoundingClientRect();
     const inset = 12;
-    set(((e.clientX - r.left - inset) / (r.width - 2 * inset)) * 100);
+    set(((e.clientX - r.left - inset) / (r.width - 2 * inset)) * max);
   };
 
   track.addEventListener('pointerdown', e => {
@@ -76,10 +76,11 @@ export function string({ name, low, high, value = null, onInput }) {
   track.addEventListener('pointerup', end);
   track.addEventListener('pointercancel', end);
   track.addEventListener('keydown', e => {
-    const step = { ArrowLeft: -5, ArrowDown: -5, ArrowRight: 5, ArrowUp: 5 }[e.key];
-    if (step) set((current ?? 50) + step);
+    const unit = max > 10 ? 5 : 1;
+    const step = { ArrowLeft: -unit, ArrowDown: -unit, ArrowRight: unit, ArrowUp: unit }[e.key];
+    if (step) set((current ?? max / 2) + step);
     else if (e.key === 'Home') set(0);
-    else if (e.key === 'End') set(100);
+    else if (e.key === 'End') set(max);
     else if (e.key === 'Backspace' || e.key === 'Delete') set(null);
     else return;
     e.preventDefault();
