@@ -13,6 +13,7 @@ import { keptSheet } from './sheet.js';
 import { skyView, passageView, vaultView, lockedView, stepWords } from './views.js';
 import { deepView } from './deep.js';
 import { supportView } from './support.js';
+import { exportView } from './exportview.js';
 import { sampleState } from './demo.js';
 import { ago, span } from './ui.js';
 
@@ -27,7 +28,7 @@ const app = {
   vault: new Vault(),
   field: null,
   score: new Score(),
-  ui: { range: 90, echo: null, sheet: false, holding: false, replay: null, matching: false, deep: null },
+  ui: { range: 90, echo: null, sheet: false, holding: false, replay: null, matching: false, deep: null, file: null },
   get state() { return this.vault.state; },
   now: () => Date.now(),
 
@@ -253,6 +254,7 @@ const app = {
       const [, pid, at] = hash.split('/');
       return { view: 'deep', id: `${pid}/${at}`, pid, at };
     }
+    if (hash === 'export' || hash.startsWith('export/')) return { view: 'export', id: hash.slice(7), pid: hash.slice(7) || null };
     if (hash === 'sky') return { view: 'sky' };
     if (hash === 'vault') return { view: 'vault' };
     if (hash.startsWith('passage/')) return { view: 'passage', id: hash.slice(8) };
@@ -277,7 +279,7 @@ const app = {
     } else {
       const tree = r.view === 'sky' ? skyView(this) : r.view === 'vault' ? vaultView(this)
         : r.view === 'passage' ? passageView(this, r.id) : r.view === 'deep' ? deepView(this, r.pid, r.at)
-          : r.view === 'support' ? supportView(this) : lockedView(this);
+          : r.view === 'support' ? supportView(this) : r.view === 'export' ? exportView(this, r.pid) : lockedView(this);
       if (same) tree.classList.add('still');
       el.panel.replaceChildren(tree);
       el.panel.hidden = false;

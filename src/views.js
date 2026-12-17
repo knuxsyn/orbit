@@ -30,7 +30,7 @@ export function back(label, href, support = true) {
     support ? h('a', { class: 'support-link', href: '#support' }, 'Support') : null);
 }
 
-function sampleBanner(app) {
+export function sampleBanner(app) {
   if (!app.vault.demo) return null;
   return h('p', { class: 'banner' }, 'Sample data. None of this is yours, and none of it is saved. ',
     h('button', { class: 'link', onclick: () => app.leaveDemo() }, 'Leave the sample'));
@@ -366,6 +366,8 @@ export function passageView(app, id) {
           confirmButton('Remove', 'Tap again to remove', () => { removePoint(state, p.id, pt.id); app.commit(); })));
     })));
 
+  view.append(h('p', { class: 'file-row' }, h('a', { class: 'btn', href: `#export/${p.id}` }, 'Make a file of this passage')));
+
   view.append(h('p', { class: 'danger-row' }, confirmButton('Delete this passage', 'Tap again to delete it for good', () => {
     removePassage(state, p.id);
     app.commit();
@@ -467,8 +469,13 @@ export function vaultView(app) {
     } catch (err) { rmsg.textContent = err.message; }
   } }, h('label', { class: 'btn file-label', for: 'restore-file' }, 'Restore from a backup'), file, rpass.el, open, rmsg));
 
-  view.append(h('p', {}, h('button', { class: 'link', onclick: () => giveFile(`orbit-${new Date(app.now()).toISOString().slice(0, 10)}.json`, vault.exportReadable(), 'application/json') }, 'Save a readable copy instead'),
-    h('span', { class: 'fine' }, ' Plain text, not sealed. For your own analysis.')));
+  view.append(h('p', {}, h('button', { class: 'link', onclick: () => giveFile(`orbit-${new Date(app.now()).toISOString().slice(0, 10)}.json`, vault.exportReadable(), 'application/json') }, 'Save an unsealed backup instead'),
+    h('span', { class: 'fine' }, ' Plain text that Orbit can restore. Anyone who has it can read it.')));
+
+  // a file to read or send
+  view.append(h('h2', {}, 'A file to read or send'),
+    h('p', {}, 'One page with what you choose to put in it: your passages, your check-ins, your deep reports, and a key to what each number means. You read it in full first. Orbit never sends it anywhere. It leaves when you share it yourself.'),
+    h('p', { class: 'file-row' }, h('a', { class: 'btn', href: '#export' }, 'Make a file')));
 
   // on your phone
   const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
