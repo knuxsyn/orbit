@@ -5,11 +5,12 @@
 import {
   DIMS, DIM_INFO, DAY, ECHOES, echoSchedule, groundPoints, groundShift, passageShift, pullOf, wordFor, describe,
   namePassage, removePassage, removePoint, setEcho, timelapseOf, matchWords, howWords, captureStats, seconds, INSTRUMENT,
-  deepOf, deepProgress, deepTable,
+  deepOf, deepProgress, deepTable, sidesOf, MATCH, TURN_BY,
 } from './model.js';
 import { palette, css } from './color.js';
 import { buildCalendar } from './ics.js';
 import { kindRow } from './kindpick.js';
+import { Mic } from './voice.js';
 import { TONES, FAR_TONE, MOLECULES } from './tuning.js';
 import { h, s, orb, orbStops, ago, clock, shortDate, weekday, monthName, span, inTime, signed, giveFile } from './ui.js';
 
@@ -337,7 +338,7 @@ export function passageView(app, id) {
         const pull = e.point.pull;
         return h('li', { class: 'echo' }, h('span', { class: 'echo-orb' }, orb(e.point, Math.round(14 + 0.3 * (pull ?? 20)))),
           h('span', { class: 'echo-text' }, h('span', {}, label),
-            h('span', { class: 'row-meta' }, pull === null ? `${describe(e.point).replace(/\.$/, '')} · pull not given` : `Pull ${pull}, ${wordFor('pull', pull)}`)));
+            h('span', { class: 'row-meta' }, pull === null ? `${describe(e.point).replace(/\.$/, '')} · pull not given` : `Pull ${pull / 10} of 10, ${wordFor('pull', pull)}`)));
       }
       const text = e.status === 'due' ? 'Waiting for you now' : e.status === 'waiting' ? `${shortDate(e.dueAt, now)}, ${inTime(e.dueAt, now)}` : 'Passed unanswered';
       return h('li', { class: `echo echo-${e.status}` }, h('span', { class: 'echo-orb' }, h('span', { class: 'echo-dot' })),
@@ -354,13 +355,13 @@ export function passageView(app, id) {
   // every check-in, with its words
   view.append(h('h2', {}, 'Check-ins'),
     h('ul', { class: 'points' }, [...p.points].sort((a, b) => a.t - b.t).map(pt => {
-      const extra = ['open', 'clear'].map(d => wordFor(d, pt[d])).filter(Boolean);
+      const extra = sidesOf(pt).filter(side => side.key !== 'pull' && !MATCH.includes(side.key)).map(side => wordFor(side.key, side.value)).filter(Boolean);
       return h('li', { class: 'point' },
         h('span', { class: 'point-orb' }, orb(pt, 28)),
         h('div', { class: 'point-text' },
           h('p', { class: 'point-when' }, `${PHASE[pt.phase]} · ${mine.length > 1 || pt.phase === 'echo' ? `${shortDate(pt.t, now)}, ` : ''}${clock(pt.t)}`),
           h('p', {}, describe(pt), extra.length ? ` ${extra.join(', ')[0].toUpperCase()}${extra.join(', ').slice(1)}.` : ''),
-          pt.match ? h('p', { class: 'point-when' }, `Matched: ${matchWords(pt.match)}`) : null,
+          pt.match && matchWords(pt.match) ? h('p', { class: 'point-when' }, `What it looked like: ${matchWords(pt.match)}`) : null,
           pt.note ? h('p', { class: 'note' }, pt.note) : null,
           howWords(pt) ? h('p', { class: 'point-how' }, howWords(pt)) : null, // how it was made, quietly
           confirmButton('Remove', 'Tap again to remove', () => { removePoint(state, p.id, pt.id); app.commit(); })));
@@ -375,6 +376,8 @@ export function passageView(app, id) {
   })));
   return view;
 }
+
+const BY_NAME = { voice: 'voice', drag: 'drag', pinch: 'pinch', twist: 'twist', tap: 'buttons', keys: 'keys' };
 
 // A destructive action that needs two taps, with no dialog.
 export function confirmButton(label, confirm, action) {
@@ -486,10 +489,19 @@ export function vaultView(app) {
 
   // sound
   view.append(h('h2', {}, 'Sound'),
-    h('p', {}, 'A soft score follows your hand while you hold, and rings out when you let go. It is made on this device as you move: there are no sound files, and nothing is downloaded.'),
+    h('p', {}, 'A soft score follows each dial as you turn it, ticks at every step, and rings out when the three are kept. It is made on this device as you move: there are no sound files, and nothing is downloaded.'),
     h('button', { class: 'toggle', type: 'button', 'aria-pressed': String(app.soundOn), onclick: () => app.setSound(!app.soundOn) },
       h('span', { class: 'toggle-mark' }), 'Play the score'),
     h('p', { class: 'fine' }, 'It also goes quiet whenever your phone is on silent.'));
+
+  // the voice
+  if (Mic.possible) {
+    view.append(h('h2', {}, 'Your voice'),
+      h('p', {}, 'Your voice can turn the dials. Hum, and slide higher for more, lower for less. It listens for pitch only, the way a tuner does: no words are understood, and nothing is recorded, kept or sent.'),
+      h('button', { class: 'toggle', type: 'button', 'aria-pressed': String(app.voiceOn), onclick: () => { app.setVoice(!app.voiceOn); app.render(); } },
+        h('span', { class: 'toggle-mark' }), 'Turn the dials with my voice'),
+      h('p', { class: 'fine' }, 'The microphone opens when a check-in starts and closes when it ends. It never listens in the background. Orbit is silent while it listens, and answers with one bell at the end. On an iPhone, the Home Screen app asks for the microphone each time it is opened.'));
+  }
 
   // where the notes come from
   const heardFor = Object.values(MOLECULES).map(m => m.name).filter(n => n !== 'Psilocin').join(', ').replace('Ethanol', 'alcohol');
@@ -500,32 +512,33 @@ export function vaultView(app) {
     h('p', { class: 'fine' }, `When you name a substance, it adds a chord of its own: the frequencies its molecule absorbs in infrared light, measured in reference spectra and brought down 36 octaves so they can be heard. So far: ${heardFor}. For LSD the chord flutters 15 times a second, the rate one study proposed for its visual trails; for DMT and 2C-B the flutter follows informal reports.`),
     h('p', { class: 'fine' }, 'No one has shown that any of these tones heals. They are here to give the sound meaning, not to treat anything.'));
 
-  // what Match it draws
-  view.append(h('h2', {}, 'What Match it draws'),
+  // what the three seen sides draw
+  view.append(h('h2', {}, 'What trails, symmetry and curvature draw'),
     h('table', { class: 'shift legend-table' }, h('tbody', {},
       h('tr', {}, h('th', { scope: 'row' }, 'Trails'), h('td', {}, 'Afterimages that follow the orb and fade. They fade smoothly; nothing in Orbit flashes.')),
       h('tr', {}, h('th', { scope: 'row' }, 'Symmetry'), h('td', {}, 'The orb falls into a pattern that repeats three, four, six, eight or twelve times around, and the sound gains two pure thirds, so more order is heard as more consonance.')),
       h('tr', {}, h('th', { scope: 'row' }, 'Curvature'), h('td', {}, 'The rings become a picture of curved space: arcs that halve and crowd toward the rim, where there is more room than a flat circle has.')))),
-    h('p', { class: 'fine' }, 'These come from how people describe non-ordinary states, and from open ideas about them: that symmetry and consonance go with how good a state feels, and that some states look curved the way hyperbolic space is. They are ideas, not findings. Matching is a way to describe what you saw, kept as three numbers with the check-in.'));
+    h('p', { class: 'fine' }, 'These come from how people describe non-ordinary states, and from open ideas about them: that symmetry and consonance go with how good a state feels, and that some states look curved the way hyperbolic space is. They are ideas, not findings. Each is a side like any other: one dial, turned until the orb looks like what you saw, and kept with the check-in.'));
 
   // what the numbers are
   view.append(h('h2', {}, 'What Orbit records'),
     h('table', { class: 'shift legend-table' }, h('tbody', {},
       [...DIMS, 'pull'].map(d => h('tr', {}, h('th', { scope: 'row' }, DIM_INFO[d].label), h('td', {}, `${DIM_INFO[d].low} to ${DIM_INFO[d].high}`))))),
-    h('p', { class: 'fine' }, 'Each is a number from 0 to 100, with the time, and any name or words you add. A question you skip is stored as unanswered, never as a middle value.'));
+    h('p', { class: 'fine' }, 'Tone, charge and how far out are asked every time. The rest are sides: each is one more dial, and you take the ones that fit. Every dial has eleven places, 0 to 10, the same scale the longer question set uses. It is stored as 0 to 100 in steps of ten, so check-ins made on the finer scale of earlier versions still line up. A dial you never turn is stored as unanswered, never as a middle value.'));
 
   view.append(h('p', {}, 'The deep report is optional: twelve questions from 0 to 10 and your own words, offered when a passage lands, and again more briefly at an echo. A question you leave is stored as left. The questions come from a longer research question set and are kept word for word, so an answer means the same here as it does there.'));
 
   // how each one was made
   const note = (name, text) => h('tr', {}, h('th', { scope: 'row' }, name), h('td', {}, text));
-  view.append(h('p', {}, 'Beside each check-in, Orbit also notes how it was made. None of this is asked. It is written down as you let go.'),
+  view.append(h('p', {}, 'Beside each check-in, Orbit also notes how it was made. None of this is asked. It is written down as each dial is kept.'),
     h('table', { class: 'shift legend-table' }, h('tbody', {},
       note('Version', `Which version of Orbit made it. This is version ${INSTRUMENT}.`),
       note('Time zone', 'How far your clock was from world time (UTC), so the hour still means the same after you travel. It is an offset, not a place.'),
-      note('Hold', 'How long you held, and what Far was when you let go, so a later change on its string can be seen.'),
-      note('Sound', 'Whether the score was on, off, or switched on but not playing. Orbit cannot tell if your phone was on silent.'),
+      note('Each dial', 'How it was turned (voice, drag, pinch, twist, the buttons or the keys), where it started, how many steps it moved, how long it took, and whether you kept it or it kept itself after being left alone. A dial kept exactly where it started is marked as that.'),
+      note('Steps', 'How many places the dial had, and whether each step could be felt in the hand, heard, or only seen.'),
+      note('Sound', 'Whether the score was on, off, switched on but not playing, or silent because Orbit was listening to your voice. Orbit cannot tell if your phone was on silent.'),
       note('Motion', 'Whether your phone asked for reduced motion.'))),
-    h('p', { class: 'fine' }, 'This is here so the numbers can be read honestly later. Whether colour and sound that answer your hand nudge what you record is an open question, and this is how it gets tested. Check-ins made before version 6 do not have these notes, and they are never filled in afterwards.'));
+    h('p', { class: 'fine' }, 'This is here so the numbers can be read honestly later. Whether colour and sound that answer your hand nudge what you record is an open question, and this is how it gets tested. Check-ins made before version 6 do not have these notes, and they are never filled in afterwards. Check-ins made before version 9 were made by one long hold, and say so.'));
 
   const made = captureStats(app.state);
   if (made.n) {
@@ -535,10 +548,13 @@ export function vaultView(app) {
         h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, ''), h('th', { scope: 'col' }, 'Sound on'), h('th', { scope: 'col' }, 'Sound off'))),
         h('tbody', {},
           h('tr', {}, h('th', { scope: 'row' }, 'Check-ins'), cell(made.on.n), cell(made.off.n)),
-          h('tr', {}, h('th', { scope: 'row' }, 'Typical hold'), cell(made.on.holdMs, seconds), cell(made.off.holdMs, seconds)),
+          made.turned ? h('tr', {}, h('th', { scope: 'row' }, 'Typical three turns'), cell(made.on.turnMs, seconds), cell(made.off.turnMs, seconds)) : null,
+          made.held ? h('tr', {}, h('th', { scope: 'row' }, 'Typical hold, before version 9'), cell(made.on.holdMs, seconds), cell(made.off.holdMs, seconds)) : null,
           h('tr', {}, h('th', { scope: 'row' }, 'Average tone'), cell(made.on.tone), cell(made.off.tone)))),
       h('p', { class: 'fine' },
-        made.held ? `Far was changed on its string after letting go in ${made.farMoved} of ${made.held}. ` : '',
+        made.turned ? `Of ${made.turned} made by turning: ${TURN_BY.map(by => `${BY_NAME[by]} ${made.by[by]}`).join(', ')}. At least one dial was kept where it started in ${made.unturned}. ` : '',
+        made.listening ? `Orbit was listening, and silent, for ${made.listening}. ` : '',
+        made.held ? `Far was changed on its string after letting go in ${made.farMoved} of ${made.held} made by a hold. ` : '',
         made.blocked ? `Sound was switched on but not playing for ${made.blocked}. ` : '',
         made.on.n < 20 || made.off.n < 20 ? 'With fewer than 20 check-ins each way, a difference between the two columns means little yet.' : ''));
   }

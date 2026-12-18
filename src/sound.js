@@ -16,12 +16,17 @@
 //                             major thirds, which turn the pad's open fifths
 //                             into a full chord: the more order, the sweeter
 //
-// While you hold, the pad follows you and swells six times a minute. When you
-// let go, the notes are struck once and left to ring. Sound is never
-// essential: nothing here can interrupt a check-in. If the device refuses, the
-// reason is kept in `failed`.
+//   step   -> a note         each step of a dial is one note of a five-note
+//                             ladder, so where the dial stands can be heard
+//
+// While a dial is being turned the pad follows it and swells six times a
+// minute. When the third dial is kept, the notes are struck once and left to
+// ring. While the microphone is open Orbit makes no sound at all, so that it
+// hears the voice and not itself; it answers when the listening is over.
+// Sound is never essential: nothing here can interrupt a check-in. If the
+// device refuses, the reason is kept in `failed`.
 
-import { padHz, bellHz, beatHz, FAR_TONE, BREATH_HZ } from './tuning.js';
+import { padHz, bellHz, beatHz, tickHz, FAR_TONE, BREATH_HZ } from './tuning.js';
 
 const VOICE_GAIN = [0.3, 0.2, 0.16, 0.1]; // low to high
 const BEAT_SPREAD = [1, 1.5, 0.75, 1.25]; // each pair beats at its own pace
@@ -37,13 +42,22 @@ export class Score {
   #voice = null; // the molecule in play, if any (see tuning.js voiceFor)
   #partials = [];
   #order = 0; // 0 to 1: how much symmetry the check-in in play was matched with
+  #listening = false; // the microphone is open: stay quiet
 
-  // Whether the score can be heard right now: 'on', 'off' (switched off), or
-  // 'blocked' (switched on, but the device is not letting it play). A phone on
-  // silent still reads 'on': the page has no way to know.
+  // Whether the score can be heard right now: 'on', 'off' (switched off),
+  // 'listening' (quiet because the microphone is open), or 'blocked' (switched
+  // on, but the device is not letting it play). A phone on silent still reads
+  // 'on': the page has no way to know.
   get status() {
     if (!this.enabled) return 'off';
+    if (this.#listening) return 'listening';
     return this.#ctx?.state === 'running' ? 'on' : 'blocked';
+  }
+
+  // The microphone opened or closed. While it is open nothing here sounds.
+  setListening(on) {
+    this.#listening = Boolean(on);
+    if (on) this.hush();
   }
 
   // Call from inside a touch, so the browser lets sound start.
@@ -231,9 +245,9 @@ export class Score {
     return 0.09 + 0.13 * far;
   }
 
-  // touch down
+  // a dial comes alive
   begin(dims) {
-    if (!this.wake()) return;
+    if (this.#listening || !this.wake()) return;
     this.#safely(() => {
       const level = this.#shape(dims, 0.02);
       this.#n.pad.gain.setTargetAtTime(level, this.#ctx.currentTime, 0.5);
@@ -241,9 +255,9 @@ export class Score {
     });
   }
 
-  // while holding (called every frame; acts about twelve times a second)
+  // while it is turned (acts at most about twelve times a second)
   follow(dims) {
-    if (!this.enabled || !this.#n) return;
+    if (!this.enabled || this.#listening || !this.#n) return;
     const now = this.#ctx.currentTime;
     if (now - this.#last < 0.08) return;
     this.#last = now;
@@ -253,9 +267,33 @@ export class Score {
     });
   }
 
-  // let go: strike the notes once, and let the pad fall away
+  // one step of a dial: a short note, higher as the dial rises
+  tick(step, side = false) {
+    if (this.#listening || !this.wake()) return;
+    this.#safely(() => this.#strike(tickHz(step, side), this.#ctx.currentTime, side ? 0.035 : 0.05, 0.16, [this.#n.master, this.#n.space], false));
+  }
+
+  // a dial is kept: one soft low knock
+  drop() {
+    if (this.#listening || !this.wake()) return;
+    this.#safely(() => {
+      const ctx = this.#ctx, now = ctx.currentTime;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.frequency.setValueAtTime(150, now);
+      osc.frequency.exponentialRampToValueAtTime(66, now + 0.16);
+      gain.gain.setValueAtTime(0.0001, now);
+      gain.gain.exponentialRampToValueAtTime(0.16, now + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.26);
+      osc.connect(gain).connect(this.#n.master);
+      osc.start(now);
+      osc.stop(now + 0.3);
+    });
+  }
+
+  // the check-in is whole: strike the notes once, and let the pad fall away
   resolve(dims) {
-    if (!this.wake()) return;
+    if (this.#listening || !this.wake()) return;
     this.#safely(() => this.#ring(dims));
   }
 
@@ -308,7 +346,7 @@ export class Score {
     });
   }
 
-  // a touch that did not become a check-in
+  // let the pad fall away
   hush() {
     if (!this.#n) return;
     this.#safely(() => this.#quiet(this.#ctx.currentTime, 0, 0.2));

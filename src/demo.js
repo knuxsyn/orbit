@@ -3,8 +3,9 @@
 // sample sky looks the same every time.
 
 import {
-  emptyState, addPoint, namePassage, setKind, beginPassage, landPassage, updatePoint, setMatch, answerDeep, seenDeep, DAY, INSTRUMENT,
+  emptyState, addPoint, turnPoint, namePassage, setKind, beginPassage, landPassage, updatePoint, setMatch, answerDeep, seenDeep, DAY, INSTRUMENT,
 } from './model.js';
+import { startOf } from './turn.js';
 import { suggest, kindFrom } from './kinds.js';
 
 const HOUR = 36e5;
@@ -23,6 +24,13 @@ export function sampleState(now) {
   const start = now - 112 * DAY;
   const s = emptyState(start);
 
+  // The sample spans two ways of checking in, as a real record kept across an
+  // update would. Up to twelve weeks in, each check-in was one long hold on a
+  // fine scale (version 8). From there on it is three dials of eleven places,
+  // turned by voice or hand, with sides (this version).
+  const CUT = start + 84 * DAY;
+  const HOLD_VERSION = 8;
+
   // How each sample check-in was "made". It draws from a second run of
   // numbers, so the sky itself is the same as it was before this was added.
   // No effect is built in: sound on and sound off differ only by chance.
@@ -32,11 +40,44 @@ export function sampleState(now) {
     const [a, b, c] = [chance(), chance(), chance()];
     const moved = a < 0.16 ? (far >= 50 ? -1 : 1) * (9 + Math.floor(b * 14)) : 0; // changed on the string afterwards
     return {
-      v: INSTRUMENT, tz: -new Date(t).getTimezoneOffset(), by: 'hold', holdMs: 1500 + far * 55 + b * 2600,
+      v: HOLD_VERSION, tz: -new Date(t).getTimezoneOffset(), by: 'hold', holdMs: 1500 + far * 55 + b * 2600,
       farHeld: far - moved, sound: c < 0.42 ? 'off' : 'on', reduced: false,
     };
   };
-  const add = (dims, t, echoOf = null) => addPoint(s, { dims, now: t, echoOf, how: madeAt(dims, t) });
+
+  // And how a turned one was made, from a third run of numbers: one way of
+  // turning for the whole check-in, each dial from where it starts.
+  const turning = rng(909);
+  const WAYS = [['voice', 0.3], ['drag', 0.7], ['twist', 0.8], ['pinch', 0.9], ['tap', 1]];
+  const tens = v => Math.max(0, Math.min(100, Math.round(v / 10) * 10));
+  const turnOf = (by, key, value) => {
+    const from = startOf(key, {}) * 10;
+    const moves = Math.abs(value - from) / 10 + (turning() < 0.25 ? 2 : 0); // now and then, past it and back
+    const ms = Math.round(700 + moves * 340 + turning() * 1400);
+    return moves ? { by, from, moves, ms, rest: turning() < 0.35 } : { by: 'none', from, moves: 0, ms, rest: false };
+  };
+  const turnedAt = (kept, t) => {
+    const pick = turning();
+    const by = WAYS.find(([, upTo]) => pick < upTo)[0];
+    const sound = by === 'voice' ? 'listening' : turning() < 0.42 ? 'off' : 'on';
+    const turns = {};
+    for (const [key, value] of Object.entries(kept)) turns[key] = turnOf(by, key, value);
+    return { v: INSTRUMENT, tz: -new Date(t).getTimezoneOffset(), sound, reduced: false, steps: 11, ticks: sound === 'on' ? 'heard' : 'seen', turns };
+  };
+
+  // `sides` is what was said beyond the first three, in steps of the dial.
+  const add = (dims, t, echoOf = null, sides = null) => {
+    const hold = madeAt(dims, t); // drawn either way, so the older part of the sample is exactly as it was
+    if (t < CUT) return addPoint(s, { dims, now: t, echoOf, how: hold });
+    const kept = { tone: tens(dims.tone), charge: tens(dims.charge), far: tens(dims.far) };
+    if (dims.pull !== undefined) kept.pull = tens(dims.pull);
+    if (sides) for (const [key, step] of Object.entries(sides)) kept[key] = step * 10;
+    else {
+      if (turning() < 0.5) kept.clear = tens(dims.clear);
+      if (turning() < 0.25) kept.open = tens(dims.open);
+    }
+    return addPoint(s, { dims: kept, now: t, echoOf, how: turnedAt(kept, t) });
+  };
 
   // The ground drifts over sixteen weeks: a little brighter, calmer, more open.
   const ground = day => {
@@ -56,8 +97,9 @@ export function sampleState(now) {
     { day: 33, name: 'Hamburger', arc: [[0, 72, 38, 6, 40, 50]], pulls: null },
     { day: 47, name: 'Five-day silent retreat', arc: [[0, 50, 55, 10, 36, 52], [30, 38, 62, 40, 44, 40], [70, 66, 22, 66, 78, 86], [118, 80, 18, 58, 82, 90]], pulls: [88, 84, 79] },
     { day: 71, name: 'Yoga', arc: [[0, 52, 48, 8, 44, 56], [1.3, 70, 28, 22, 58, 72]], pulls: [30] },
-    { day: 86, name: 'Mushrooms, 2 g', arc: [[0, 58, 52, 10, 50, 60], [1.2, 40, 78, 82, 72, 34], [2.6, 86, 60, 96, 97, 70], [4.5, 90, 34, 62, 90, 82], [6.5, 80, 22, 30, 76, 84]], pulls: [92, 90] },
-    { day: 104, name: 'Sauna', arc: [[0, 60, 40, 8, 56, 62], [0.7, 74, 22, 34, 66, 74]], pulls: [18] },
+    { day: 86, name: 'Mushrooms, 2 g', arc: [[0, 58, 52, 10, 50, 60], [1.2, 40, 78, 82, 72, 34], [2.6, 86, 60, 96, 97, 70], [4.5, 90, 34, 62, 90, 82], [6.5, 80, 22, 30, 76, 84]], pulls: [92, 90],
+      sides: [{ clear: 6 }, { hard: 6, body: 6, senses: 7, open: 7, time: 6 }, { open: 10, time: 10, senses: 9, meaning: 10, hard: 2 }, { open: 9, meaning: 9, senses: 5, time: 5 }, { open: 8, clear: 8, meaning: 8, body: 2 }] },
+    { day: 104, name: 'Sauna', arc: [[0, 60, 40, 8, 56, 62], [0.7, 74, 22, 34, 66, 74]], pulls: [18], sides: [{ clear: 6 }, { body: 6, clear: 7, open: 7 }] },
   ];
   const echoDays = [1, 7, 30, 90];
   const echoKeys = ['1d', '1w', '1m', '3m'];
@@ -79,7 +121,7 @@ export function sampleState(now) {
     let id = null;
     p.arc.forEach(([h, tone, charge, far, open, clear], i) => {
       const t = e.t + h * HOUR;
-      const r = add({ tone, charge, far, open, clear }, t);
+      const r = add({ tone, charge, far, open, clear }, t, null, p.sides?.[i] ?? null);
       if (i === 0) {
         id = r.passageId;
         namePassage(s, id, p.name);
@@ -116,7 +158,13 @@ export function sampleState(now) {
   for (const [name, list] of Object.entries(matched)) {
     const passage = s.passages.find(x => x.name === name);
     list.forEach((m, i) => {
-      if (m && passage?.points[i]) setMatch(s, passage.id, passage.points[i].id, { trails: m[0], symmetry: m[1], curve: m[2] });
+      const pt = passage?.points[i];
+      if (!m || !pt) return;
+      if (!pt.how?.turns) return setMatch(s, passage.id, pt.id, { trails: m[0], symmetry: m[1], curve: m[2] });
+      // made with dials: each of the three is a side of its own, turned like the rest
+      ['trails', 'symmetry', 'curve'].forEach((key, k) => {
+        if (m[k] !== null) turnPoint(s, passage.id, pt.id, key, tens(m[k]), turnOf(pt.how.by || 'drag', key, tens(m[k])));
+      });
     });
   }
 

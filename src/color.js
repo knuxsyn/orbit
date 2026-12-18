@@ -114,3 +114,16 @@ export function palette(dims = {}) {
     ring: css(raw.orb, 0.5),
   };
 }
+
+// The sides of an experience each have a colour of their own, from all round
+// the wheel, so a small orb can be told from the first one and from the others
+// at a glance. These never change with the state.
+const SIDE_HUE = {
+  pull: 350, open: 305, time: 80, body: 40, senses: 200, clear: 245, meaning: 140, hard: 22,
+  trails: 220, symmetry: 175, curve: 275,
+};
+const sideCache = new Map();
+export function sideColour(key) {
+  if (!sideCache.has(key)) sideCache.set(key, toSrgb(0.8, key === 'clear' ? 0.07 : 0.15, SIDE_HUE[key] ?? 250));
+  return sideCache.get(key);
+}

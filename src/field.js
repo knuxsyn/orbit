@@ -1,16 +1,26 @@
-// The field: the full-screen canvas you touch to check in, the orb that
-// answers, and the night around it that wakes to the orb's light.
-// One gesture reads three things.
+// The field: the full-screen canvas, the orb in it, and the night around it
+// that wakes to the orb's light.
 //
-//   left  <-> right   tone    (rough ... radiant)
-//   down  <-> up      charge  (still ... electric)
-//   how long you rest  far    (ordinary ... another world)
-//                             resting takes you further out; stirring the
-//                             thumb brings you back, so it can go down as well as up
+// A check-in happens in one place. Touch the field and the orb comes to the
+// middle; then one dial at a time is turned, and the orb is the dial:
+//
+//   tone    its colour                               rough ... radiant
+//   charge  its pulse                                still ... electric
+//   far     its size, and how much night it lights   ordinary ... another world
+//
+// After those three, each further side of the experience is a small orb of
+// its own, turned the same way, which stays in orbit round the first. How big
+// and heavy a side is, and how close in it rests, is its answer. The pull
+// between them is a picture of the answers and nothing else (see orbits.js).
+//
+// Every dial has eleven places. The field reports the hand and nothing more:
+// a drag (up, or to the right, for more), two fingers spread or twisted, a
+// tap, the arrow keys. What the dial is, and what turning it means, live in
+// turn.js and checkin.js, where the voice pushes the same dial.
 //
 // How the orb is drawn is the legend for everything else in Orbit:
 //   colour = tone and charge, size = far, how far its edge and filaments
-//   reach = open, grain in the air = (lack of) clear, rings = the well it
+//   reach = self, grain in the air = (lack of) clear, rings = the well it
 //   sits in. The world around it carries no data; it only answers: the
 //   further from ordinary you are, the more of the night you light.
 //
@@ -18,7 +28,7 @@
 // check-ins, each node in its own colour. In a replay the orb travels the
 // thread point to point, becoming each check-in in turn.
 //
-// "Match it" adds three things a check-in may carry, drawn whenever it does:
+// Three of the sides change the picture itself, wherever a check-in has them:
 //   trails    -> fading afterimages along the way the orb came. They fade
 //                smoothly; nothing here flashes.
 //   symmetry  -> the filaments fall into petals and a rosette forms round the
@@ -26,13 +36,13 @@
 //   curvature -> the plain rings of the well give way to a tiling of curved
 //                space, deeper and more crowded at the rim as it rises
 
-import { palette, css } from './color.js';
+import { palette, css, sideColour } from './color.js';
 import { World } from './world.js';
-import { foldOf } from './model.js';
+import { foldOf, sidesOf, CORE, DIM_INFO, MATCH_INFO } from './model.js';
 import { rosette, tiling, arcsAt } from './figures.js';
+import { put, take, step as stepSides, hold, letGo, hit, sizeOf, ringOf } from './orbits.js';
+import { UNIT, TOP } from './turn.js';
 
-const FORM_MS = 280; // a touch shorter than this is not a check-in
-const FAR_MS = 5000; // resting this long after forming reaches "another world"
 const REST = { tone: 50, charge: 35, far: 15, open: 35, clear: 70 };
 const TAU = Math.PI * 2;
 const FILAMENTS = 72; // divides by every fold the symmetry can take
@@ -42,6 +52,11 @@ const SHAPE = ['tone', 'charge', 'far', 'open', 'clear', ...MATCHED]; // everyth
 const GHOST_EVERY = 0.04; // seconds between afterimages
 const ARCS_MAX = 200; // the tiling stops dividing before it has more arcs than this
 const TAIL = 12; // how many check-ins a replay leaves drawn behind the orb
+const SLOP = 8; // pixels a finger may wander and still be a tap
+const DECIDE = 0.5; // how far two fingers must twist or spread, in steps, before they are taken to mean one or the other
+const SIDE_FONT = '600 12px -apple-system, BlinkMacSystemFont, "Helvetica Neue", "Segoe UI", Roboto, Arial, sans-serif';
+const ALONE = 2.3; // the stage is this many core radii from middle to edge while the orb is alone,
+const COMPANY = 3.75; // and this many once it has sides, so their rings fit
 
 const lerp = (a, b, k) => a + (b - a) * k;
 const clamp = (v, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v));
@@ -85,11 +100,11 @@ function paintGlow(c, rgb) {
 }
 
 export class Field {
-  constructor(canvas, { onStart, onLive, onRelease, onTooShort }) {
+  constructor(canvas, { onWake, onDial, onTap, onKey, onLift, onFrame }) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
-    this.handlers = { onStart, onLive, onRelease, onTooShort };
-    this.mode = 'idle'; // idle | held | kept | play | tune
+    this.handlers = { onWake, onDial, onTap, onKey, onLift, onFrame };
+    this.mode = 'idle'; // idle | stage (a check-in is open) | play
     this.enabled = true;
     this.insets = { top: 96, bottom: 104, side: 30 };
     this.reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -99,13 +114,18 @@ export class Field {
     this.target = { x: 0.5, y: 0.5, presence: 0.3, veil: 0, ...REST, ...PLAIN };
     this.cur = { ...this.target };
     this.restAt = { x: 0.5, y: 0.5 };
-    this.hold = null;
+    this.restSides = [];
+    this.live = null; // the dial being turned: { key, step, settle }
+    this.stage = { top: 150, bottom: 600, sides: false }; // where a check-in happens, in pixels
+    this.bodies = []; // the sides in orbit (see orbits.js)
+    this.lean = { x: 0, y: 0 };
+    this.orb = null; // where the orb was drawn last, for finding what a finger is on
+    this.pointers = new Map();
+    this.two = null; // two fingers down: how far apart and at what angle they were
     this.thread = []; // the recent check-ins, oldest first
     this.playing = null; // a replay in progress
     this.ghosts = []; // where the orb has just been, for its trails
     this.clock = 0;
-    this.tuneAt = 0.4; // where the orb drifts while it is being matched, as a share of the height
-    this.tuneRoom = 160; // and how many pixels it has above and below there
 
     this.world = new World();
     this.grain = makeGrain();
@@ -115,14 +135,15 @@ export class Field {
     this.pattern = null;
     this.scale = Math.min(2, devicePixelRatio || 1);
 
-    this.heldK = 0; // 0 at rest, 1 while held: how strongly the world answers
-    this.bloom = 0; // the moment of letting go, fading
-    this.words = 1; // 1 while the words at the top are showing, 0 while the sheet is up
+    this.heldK = 0; // 0 at rest, 1 while a dial is being turned: how strongly the world answers
+    this.staged = 0; // 0 at rest, 1 while a check-in is open: the map and the thread step back
+    this.limit = 0.345; // the largest the orb may be, as a share of the screen's short side
+    this.bloom = 0; // the moment a check-in becomes whole, fading
     this.intro = this.reduced ? 1 : 0; // the opening fade from dark
     this.opened = this.reduced;
-    this.beat = 0; // time to the next pulse while holding
+    this.beat = 0; // time to the next pulse while a dial is live
     this.ripple = 5; // time to the next slow ripple at rest
-    this.after = null; // the second wave of a release
+    this.after = null; // the second wave of a keep
     this.slow = 0;
     this.last = 0;
     this.running = false;
@@ -134,9 +155,11 @@ export class Field {
 
     canvas.addEventListener('pointerdown', e => this.down(e));
     canvas.addEventListener('pointermove', e => this.move(e));
-    canvas.addEventListener('pointerup', e => this.up(e));
-    canvas.addEventListener('pointercancel', () => this.cancel());
+    canvas.addEventListener('pointerup', e => this.up(e, true));
+    canvas.addEventListener('pointercancel', e => this.up(e, false));
     canvas.addEventListener('contextmenu', e => e.preventDefault());
+    // Safari has a two-finger zoom and turn of its own; on the field those belong to the dial
+    for (const type of ['gesturestart', 'gesturechange', 'gestureend']) canvas.addEventListener(type, e => e.preventDefault());
     canvas.addEventListener('keydown', e => this.key(e));
     this.wake();
   }
@@ -149,6 +172,7 @@ export class Field {
     this.fit();
     this.world.layout(w, h);
     this.world.quietBelow = this.insets.top - 30;
+    if (this.mode === 'stage') this.centre();
     this.wake();
   }
 
@@ -162,56 +186,90 @@ export class Field {
 
   // ---- what the app tells the field -------------------------------------
 
-  // The orb of the most recent check-in rests where it was placed.
-  setRest(dims) {
-    this.rest = dims ? whole(dims) : null;
-    this.restAt = dims ? this.place(dims) : { x: 0.5, y: 0.5 };
+  // The orb of the most recent check-in rests where it was placed, with its sides.
+  setRest(pt) {
+    this.rest = pt ? whole(pt) : null;
+    this.restSides = pt ? sidesOf(pt) : [];
+    this.restAt = pt ? this.place(pt) : { x: 0.5, y: 0.5 };
     if (this.mode === 'idle') this.settle();
   }
 
-  // After release: lift the orb into the top of the screen while the sheet is up.
-  keep(dims) {
-    this.mode = 'kept';
-    this.kept = whole(dims);
-    Object.assign(this.target, this.kept, { x: 0.5, y: 0.165, presence: 1 });
+  // Where a check-in happens: between the words at the top and whatever is
+  // at the bottom. `sides` leaves room round the orb for its sides.
+  setStage(top, bottom, sides = false) {
+    if (!(bottom - top >= 120)) return;
+    this.stage = { top, bottom, sides };
+    if (this.mode === 'stage') this.centre();
     this.wake();
   }
 
-  // The strings in the sheet reshape the kept orb as they are drawn.
-  reshape(patch) {
-    if (this.mode !== 'kept') return;
-    Object.assign(this.kept, clean(patch));
-    Object.assign(this.target, this.kept);
+  centre() {
+    Object.assign(this.target, { x: 0.5, y: (this.stage.top + this.stage.bottom) / 2 / this.h, presence: 1 });
+  }
+
+  // A check-in opens: the orb comes to the middle, looking like `pt` so far.
+  open(pt) {
+    if (this.playing) this.stop();
+    this.mode = 'stage';
+    this.live = null;
+    this.ghosts = [];
+    this.centre();
+    this.shape(pt);
+  }
+
+  // What the open check-in looks like now: the orb's own look, and its sides.
+  shape(pt) {
+    if (this.mode !== 'stage') return;
+    Object.assign(this.target, whole(pt));
+    this.sync(sidesOf(pt));
     this.wake();
   }
 
-  release() {
+  // Which dial is being turned, if any: { key, step, settle }. `settle` runs
+  // from 0 to 1 as a dial that has been left alone gets ready to keep itself.
+  // A side turned for the first time buds off the orb's rim and swings out.
+  setLive(live) {
+    this.live = live;
+    if (live && !CORE.includes(live.key)) {
+      const fresh = !this.bodies.some(b => b.id === live.key);
+      const b = put(this.bodies, live.key, live.step);
+      if (fresh) {
+        const k = (1 + sizeOf(live.step) + 0.14) / (Math.hypot(b.x, b.y) || 1);
+        b.x *= k;
+        b.y *= k;
+      }
+    }
+    this.wake();
+  }
+
+  // A dial was kept, and the night answers. `big` is the third turn, when
+  // the check-in has all three of its first numbers.
+  thud(big = false) {
+    if (this.reduced || !this.orb) return;
+    const at = this.spotOf(this.live?.key);
+    this.world.pulse(at.x, at.y, big ? 1 : 0.5, big ? 600 : 380, big ? 170 : 90);
+    if (!big) return;
+    this.bloom = 1;
+    this.world.scatter(at.x, at.y, at.r);
+    this.after = { at: this.world.t + 0.34, x: at.x, y: at.y };
+    this.wake();
+  }
+
+  // The check-in is over: the orb goes to its place on the map.
+  close() {
     this.mode = 'idle';
+    this.live = null;
+    this.pointers.clear();
+    this.two = null;
     this.settle();
   }
 
-  // Match it: the kept orb comes down into the open and drifts from side to
-  // side, so its trails can be seen while the three strings are drawn.
-  tune(match, at = 0.4, room = 160) {
-    if (this.mode !== 'kept') return;
-    this.mode = 'tune';
-    this.tuneAt = at;
-    this.tuneRoom = room;
-    this.setMatch(match);
-  }
-
-  setMatch(match) {
-    for (const k of MATCHED) this.target[k] = match?.[k] ?? 0;
-    this.wake();
-  }
-
-  // Back under the sheet, wearing the match that was kept (or none).
-  endTune(match) {
-    if (this.mode !== 'tune') return;
-    this.mode = 'kept';
-    for (const k of MATCHED) this.kept[k] = match?.[k] ?? 0;
-    Object.assign(this.target, this.kept, { x: 0.5, y: 0.165, presence: 1 });
-    this.wake();
+  // The sides in orbit become these. One being turned stays whatever the list says.
+  sync(sides) {
+    const want = new Map(sides.map(side => [side.key, side.value / 10]));
+    if (this.live && !CORE.includes(this.live.key)) want.set(this.live.key, this.live.step);
+    for (const b of [...this.bodies]) if (!want.has(b.id)) take(this.bodies, b.id);
+    for (const [id, value] of want) put(this.bodies, id, value);
   }
 
   // Dim the field behind a full-screen view.
@@ -230,7 +288,7 @@ export class Field {
   // called on arriving at each, `onLive(dims)` as it changes on the way, and
   // `onDone(finished)` at the end or when it is stopped by a touch.
   play(points, { seconds = 14, onStep, onLive, onDone } = {}) {
-    if (this.mode === 'held') this.cancel();
+    if (this.mode === 'stage') return false;
     const pts = (points || []).map(node);
     if (pts.length < 2) return false;
     // A beat at each check-in and a glide between; quicker when there are many.
@@ -244,6 +302,7 @@ export class Field {
     Object.assign(this.target, { x: at.x, y: at.y, presence: 1 });
     Object.assign(this.cur, { x: at.x, y: at.y });
     this.ghosts = [];
+    this.sync(pts[0].sides);
     onStep?.(0);
     this.wake();
     return true;
@@ -261,6 +320,7 @@ export class Field {
   settle() {
     const r = this.rest;
     Object.assign(this.target, r || { ...REST, ...PLAIN }, { x: this.restAt.x, y: this.restAt.y, presence: r ? 0.72 : 0.3 });
+    this.sync(this.restSides);
     this.wake();
   }
 
@@ -271,103 +331,139 @@ export class Field {
     return { x: x / this.w, y: y / this.h };
   }
 
-  // ---- the gesture -------------------------------------------------------
+  // ---- the hand ----------------------------------------------------------
 
-  read(e) {
+  at(e) {
     const rect = this.canvas.getBoundingClientRect();
-    const px = e.clientX - rect.left;
-    const py = e.clientY - rect.top;
-    const { top, bottom, side } = this.insets;
-    return {
-      x: px / this.w,
-      y: py / this.h,
-      tone: 100 * clamp((px - side) / (this.w - 2 * side)),
-      charge: 100 * (1 - clamp((py - top) / (this.h - top - bottom))),
-    };
+    return { x: e.clientX - rect.left, y: e.clientY - rect.top };
   }
+
+  // Where a dial is drawn: the orb itself, or one of its sides. Pixels.
+  spotOf(key) {
+    const o = this.orb || { x: this.w / 2, y: this.h / 2, cx: this.w / 2, cy: this.h / 2, R: 40 };
+    const b = this.bodies.find(body => body.id === key);
+    if (!b) return { x: o.x, y: o.y, r: o.R, side: false };
+    return { x: o.cx + b.x * o.R, y: o.cy + b.y * o.R, r: Math.max(3.5, sizeOf(b.value) * o.R), side: true };
+  }
+
+  // What is under a finger: 'core', the key of a side, or null for open space.
+  // Small things are given a finger's width.
+  whatAt(p) {
+    const o = this.orb;
+    if (!o) return null;
+    const side = hit(this.bodies, (p.x - o.cx) / o.R, (p.y - o.cy) / o.R, Math.max(0.25, 26 / o.R - 0.16));
+    if (side) return side;
+    return Math.hypot(p.x - o.x, p.y - o.y) <= Math.max(o.R * 1.3, 46) ? 'core' : null;
+  }
+
+  // how far apart the first two fingers are, and at what angle
+  pair() {
+    const [a, b] = [...this.pointers.values()];
+    return { d: Math.max(24, Math.hypot(b.x - a.x, b.y - a.y)), a: Math.atan2(b.y - a.y, b.x - a.x) };
+  }
+
+  get touching() { return this.pointers.size > 0; }
 
   down(e) {
     if (this.mode === 'play') { e.preventDefault(); this.stop(); return; } // any touch ends a replay
-    if (!this.enabled || this.mode !== 'idle' || !e.isPrimary) return;
+    if (!this.enabled) return;
     e.preventDefault();
     try { this.canvas.setPointerCapture(e.pointerId); } catch { /* not capturable; moves still arrive */ }
-    const p = this.read(e);
-    this.mode = 'held';
-    this.hold = { id: e.pointerId, t0: performance.now(), tPrev: performance.now(), ...p, far: 0, formed: false, path: 0, speed: 0 };
-    Object.assign(this.target, { x: p.x, y: p.y, tone: p.tone, charge: p.charge, far: 0, open: REST.open, clear: REST.clear, presence: 1 });
-    // Start from the touch, not from wherever the resting orb was.
-    Object.assign(this.cur, { x: p.x, y: p.y, presence: 0, far: 0 });
-    if (!this.reduced) this.world.pulse(p.x * this.w, p.y * this.h, 0.32, 420, 60);
-    this.handlers.onStart?.({ tone: p.tone, charge: p.charge, far: 0 });
+    const p = this.at(e);
+    let woke = false;
+    if (this.mode === 'idle') {
+      this.handlers.onWake?.(); // the app opens the check-in, and this same touch can go on to turn the first dial
+      if (this.mode !== 'stage') return;
+      woke = true;
+    }
+    // with no dial live, a side can be taken hold of and pushed about
+    const on = woke ? null : this.whatAt(p);
+    this.pointers.set(e.pointerId, { ...p, x0: p.x, y0: p.y, far: 0, on, woke, grab: !this.live && on && on !== 'core' ? on : null, drag: false, spent: false });
+    if (this.pointers.size === 2) {
+      this.two = { ...this.pair(), kind: null, twist: 0, pinch: 0 };
+      for (const ptr of this.pointers.values()) { ptr.spent = true; if (ptr.grab) { letGo(this.bodies, ptr.grab); ptr.grab = null; } }
+    }
     this.wake();
   }
 
   move(e) {
-    if (this.mode !== 'held' || e.pointerId !== this.hold.id) return;
-    const p = this.read(e);
-    this.hold.path += Math.hypot((p.x - this.hold.x) * this.w, (p.y - this.hold.y) * this.h); // how much the thumb has travelled
-    Object.assign(this.hold, p);
-  }
+    const ptr = this.pointers.get(e.pointerId);
+    if (!ptr) return;
+    const p = this.at(e);
+    const dx = p.x - ptr.x, dy = p.y - ptr.y;
+    ptr.x = p.x;
+    ptr.y = p.y;
+    ptr.far = Math.max(ptr.far, Math.hypot(p.x - ptr.x0, p.y - ptr.y0));
 
-  up(e) {
-    if (this.mode !== 'held' || e.pointerId !== this.hold.id) return;
-    this.finish();
-  }
-
-  finish() {
-    const hold = this.hold;
-    this.hold = null;
-    if (!hold.formed) {
-      this.mode = 'idle';
-      this.settle();
-      this.handlers.onTooShort?.();
+    // Two fingers: spread and twist arrive together, so the first to amount to
+    // half a step is what this gesture means until the fingers lift.
+    if (this.two && this.pointers.size >= 2) {
+      const now = this.pair(), two = this.two;
+      const pinch = Math.log(now.d / two.d);
+      let twist = ((now.a - two.a) * 180) / Math.PI;
+      if (twist > 180) twist -= 360; else if (twist < -180) twist += 360;
+      two.d = now.d;
+      two.a = now.a;
+      if (two.kind) this.handlers.onDial?.(two.kind, two.kind === 'twist' ? twist : pinch);
+      else {
+        two.twist += twist;
+        two.pinch += pinch;
+        const t = Math.abs(two.twist) / UNIT.twist, s = Math.abs(two.pinch) / UNIT.pinch;
+        if (Math.max(t, s) >= DECIDE) {
+          two.kind = t > s ? 'twist' : 'pinch';
+          this.handlers.onDial?.(two.kind, two[two.kind]);
+        }
+      }
       return;
     }
-    const dims = { tone: Math.round(hold.tone), charge: Math.round(hold.charge), far: Math.round(hold.far) };
-    // how it was made: by touch and for how long, or with the keyboard
-    const made = hold.keys ? { by: 'keys', holdMs: null } : { by: 'hold', holdMs: performance.now() - hold.t0 };
-    this.restAt = { x: hold.x, y: hold.y };
+    if (ptr.spent) return;
 
-    // Letting go: the light you gathered goes out through the whole night.
-    if (!this.reduced) {
-      const x = hold.x * this.w, y = hold.y * this.h;
-      this.bloom = 1;
-      this.world.pulse(x, y, 1, 600, 170);
-      this.world.scatter(x, y, Math.min(this.w, this.h) * (0.075 + 0.27 * hold.far / 100));
-      this.after = { at: this.world.t + 0.34, x, y };
+    if (ptr.grab) {
+      if (ptr.far > SLOP) {
+        ptr.drag = true;
+        const o = this.orb;
+        hold(this.bodies, ptr.grab, (p.x - o.cx) / o.R, (p.y - o.cy) / o.R);
+        this.wake();
+      }
+      return;
     }
-    this.handlers.onRelease?.(dims, made);
+    // One finger: a drag. Whichever way it first sets off, along or up, is the way it turns.
+    if (!ptr.drag) {
+      if (ptr.far <= SLOP) return;
+      ptr.drag = true;
+      ptr.axis = Math.abs(p.x - ptr.x0) > Math.abs(p.y - ptr.y0) ? 'x' : 'y';
+      this.handlers.onDial?.('drag', ptr.axis === 'x' ? p.x - ptr.x0 : ptr.y0 - p.y);
+    } else this.handlers.onDial?.('drag', ptr.axis === 'x' ? dx : -dy);
   }
 
-  cancel() {
-    if (this.mode !== 'held') return;
-    this.hold = null;
-    this.mode = 'idle';
-    this.settle();
-    this.handlers.onTooShort?.(true);
+  up(e, landed) {
+    const ptr = this.pointers.get(e.pointerId);
+    if (!ptr) return;
+    this.pointers.delete(e.pointerId);
+    if (this.pointers.size < 2) this.two = null;
+    if (ptr.grab) letGo(this.bodies, ptr.grab);
+    // a touch that went nowhere is a tap; the touch that woke the field is not
+    if (landed && !ptr.drag && !ptr.spent && !ptr.woke && ptr.far <= SLOP && this.mode === 'stage') this.handlers.onTap?.(ptr.on);
+    if (!this.pointers.size) this.handlers.onLift?.();
+    this.wake();
   }
 
-  // Keyboard: arrows place, + and - set how far, Enter keeps.
+  // Keyboard: Enter opens a check-in; arrows turn the dial, Enter keeps it,
+  // Escape steps back.
   key(e) {
     if (this.mode === 'play') { if (e.key === 'Escape' || e.key === 'Enter') this.stop(); return; }
-    if (!this.enabled || (this.mode !== 'idle' && this.mode !== 'held')) return;
-    const step = { ArrowLeft: ['tone', -5], ArrowRight: ['tone', 5], ArrowUp: ['charge', 5], ArrowDown: ['charge', -5], '+': ['far', 5], '=': ['far', 5], '-': ['far', -5] }[e.key];
-    if (!step && e.key !== 'Enter' && e.key !== 'Escape') return;
-    e.preventDefault();
-    if (!this.hold) {
-      if (!step) return;
-      const r = this.rest || REST;
-      this.mode = 'held';
-      this.hold = { id: 'keys', keys: true, formed: true, tone: r.tone, charge: r.charge, far: 20 };
-      this.handlers.onStart?.({ tone: r.tone, charge: r.charge, far: 20 });
+    if (!this.enabled) return;
+    const turn = { ArrowUp: 1, ArrowRight: 1, '+': 1, '=': 1, ArrowDown: -1, ArrowLeft: -1, '-': -1 }[e.key];
+    const keep = e.key === 'Enter' || e.key === ' ';
+    if (!turn && !keep && e.key !== 'Escape') return;
+    if (this.mode === 'idle') {
+      if (e.key === 'Escape') return;
+      e.preventDefault();
+      this.handlers.onWake?.();
+      if (this.mode !== 'stage' || !turn) return;
     }
-    const hold = this.hold;
-    if (!hold.keys) return;
-    if (e.key === 'Escape') return this.cancel();
-    if (e.key === 'Enter') return this.finish();
-    hold[step[0]] = clamp(hold[step[0]] + step[1], 0, 100);
-    Object.assign(hold, this.place(hold));
-    this.wake();
+    e.preventDefault();
+    this.handlers.onKey?.(turn ? (turn > 0 ? 'more' : 'less') : keep ? 'keep' : 'back');
   }
 
   // ---- time --------------------------------------------------------------
@@ -386,8 +482,9 @@ export class Field {
     }
     const ms = Math.min(250, now - (this.last || now));
     const dt = ms / 1000;
-    const { cur, target, hold, world, w, h } = this;
+    const { cur, target, world, w, h } = this;
     const still = this.reduced;
+    const staged = this.mode === 'stage';
 
     // If this device cannot keep up at full sharpness, draw fewer pixels.
     if (this.last && !this.calm) {
@@ -400,28 +497,8 @@ export class Field {
     }
     this.last = now;
 
-    if (hold) {
-      if (!hold.keys) {
-        const held = now - hold.t0;
-        if (!hold.formed && held >= FORM_MS) {
-          hold.formed = true;
-          if (!still) world.pulse(hold.x * w, hold.y * h, 0.5, 360, 80);
-          this.beat = 0.9;
-        }
-        // Rest to go further out; stir to come back. A slow slide to a new
-        // place roughly holds its ground; a quick stir sinks it within two seconds.
-        const real = Math.min(1, (now - hold.tPrev) / 1000);
-        hold.tPrev = now;
-        if (hold.formed && real > 0) {
-          hold.speed = lerp(hold.speed, hold.path / real, 0.5); // pixels a second
-          const stir = clamp((hold.speed - 40) / 360);
-          hold.far = clamp(hold.far + (100000 / FAR_MS) * (1 - 3.2 * stir) * real, 0, 100);
-        }
-        hold.path = 0;
-      }
-      Object.assign(target, PLAIN, { x: hold.x, y: hold.y, tone: hold.tone, charge: hold.charge, far: hold.far });
-      this.handlers.onLive?.({ tone: hold.tone, charge: hold.charge, far: hold.far }, hold.formed);
-    }
+    // The app's turn: it reads the voice here and counts down a dial left alone.
+    if (staged) this.handlers.onFrame?.(now);
 
     // A replay: wait a beat at each check-in, then glide along the thread to the next.
     const play = this.playing;
@@ -447,6 +524,7 @@ export class Field {
           play.moving = false;
           play.t = 0;
           play.e = 0;
+          this.sync(b.sides);
           if (!still) world.pulse(x, y, 0.4, 300, 70);
           play.onStep?.(play.i);
         }
@@ -465,15 +543,13 @@ export class Field {
       queueMicrotask(() => landed.onDone?.(true));
     }
 
-    // Being matched: a slow figure of eight, wide enough for a trail to show.
+    // While its trails are being turned the orb drifts from side to side, so they can be seen.
     this.clock += dt;
-    if (this.mode === 'tune') {
-      target.x = 0.5 + (still ? 0 : 0.13 * Math.sin(this.clock * 1.1));
-      target.y = this.tuneAt + (still ? 0 : 0.025 * Math.sin(this.clock * 2.2));
-    }
+    const drifting = staged && this.live?.key === 'trails';
+    if (staged) target.x = 0.5 + (drifting && !still ? 0.13 * Math.sin(this.clock * 1.1) : 0);
 
-    // Ease. Position follows the finger tightly; everything else breathes in.
-    const fast = 1 - Math.exp(-ms / (hold ? 40 : 320));
+    // Ease. Everything breathes toward where it should be.
+    const fast = 1 - Math.exp(-ms / 320);
     const slow = 1 - Math.exp(-ms / 260);
     let moving = false;
     for (const k of ['x', 'y']) {
@@ -484,28 +560,36 @@ export class Field {
       if (Math.abs(target[k] - cur[k]) > 0.05 * (k === 'presence' || k === 'veil' ? 0.02 : 1)) moving = true;
       cur[k] = lerp(cur[k], target[k], slow);
     }
-    const answer = hold ? 1 : play ? 0.8 : this.mode === 'tune' ? 0.65 : this.mode === 'kept' ? 0.5 : 0;
+    const answer = staged ? (this.live ? 1 : 0.55) : play ? 0.8 : 0;
     if (Math.abs(answer - this.heldK) > 0.01) moving = true;
-    this.heldK = lerp(this.heldK, answer, 1 - Math.exp(-ms / (hold ? 520 : 900)));
-    this.words = lerp(this.words, this.mode === 'kept' ? 0 : 1, slow);
+    this.heldK = lerp(this.heldK, answer, 1 - Math.exp(-ms / (staged ? 520 : 900)));
+    this.staged = lerp(this.staged, staged ? 1 : 0, slow);
     this.bloom *= Math.exp(-ms / 750);
     if (this.bloom > 0.02) moving = true; else this.bloom = 0;
     if (this.intro < 1) { this.intro = Math.min(1, this.intro + dt / 2); moving = true; }
 
-    // Where the orb is and how big, in pixels.
+    // How big the orb may be. On the stage it has to fit, with its sides if it has any.
     const unit = Math.min(w, h);
+    const room = Math.min(w / 2 - 6, (this.stage.bottom - this.stage.top) / 2);
+    const limit = staged ? clamp(room / (this.stage.sides || this.bodies.length ? COMPANY : ALONE) / unit, 0.09, 0.345) : 0.345;
+    this.limit = lerp(this.limit, limit, slow);
+
+    // Where the orb is and how big, in pixels. Its size is how far out it is.
     const far = cur.far / 100, charge = cur.charge / 100;
     const breath = still ? 0 : (0.016 + 0.014 * charge) * Math.sin(world.t * TAU * (0.11 + 0.5 * charge));
-    // While it is being matched the orb stays small enough for its whole tiling to fit.
-    const limit = this.mode === 'kept' ? 0.16 : this.mode === 'tune' ? Math.min(0.13, this.tuneRoom / 3 / unit) : 0.34;
-    const R = unit * Math.min(limit, 0.075 + 0.27 * far) * (0.35 + 0.65 * cur.presence) * (1 + breath);
+    const R = unit * (0.075 + (this.limit - 0.075) * far) * (0.35 + 0.65 * cur.presence) * (1 + breath);
+
+    // The sides pull on each other and on the orb, which leans toward its heavier company.
+    this.lean = stepSides(this.bodies, dt, { still });
     const orb = {
-      x: cur.x * w, y: cur.y * h, R, charge,
+      cx: cur.x * w, cy: cur.y * h,
+      x: cur.x * w + this.lean.x * R, y: cur.y * h + this.lean.y * R, R, charge,
       presence: cur.presence * (1 - cur.veil), // behind another view the orb withdraws
       held: this.heldK,
-      gather: hold || play ? this.heldK : 0,
+      gather: this.live || play ? this.heldK : 0,
       reach: R * 1.4 + unit * (0.1 + (0.14 + 0.9 * far) * this.heldK),
     };
+    this.orb = orb;
 
     // Trails: remember where the orb has just been, for as long as the trail is.
     const trails = cur.trails / 100;
@@ -517,15 +601,15 @@ export class Field {
       if (went > 1.5 && (!lastGhost || this.clock - lastGhost.t >= GHOST_EVERY)) ghosts.push({ x: orb.x, y: orb.y, R, t: this.clock });
     }
 
-    // The world's own pulse: a heartbeat while you hold, a slow ripple at rest.
+    // The world's own pulse: a heartbeat while a dial is live, a slow ripple at rest.
     if (!still && orb.presence > 0.05) {
-      if (hold?.formed || this.playing) {
+      if (this.live || this.playing) {
         this.beat -= dt;
         if (this.beat <= 0) {
           this.beat = 1.3 - 0.6 * charge;
           world.pulse(orb.x, orb.y, 0.3 + 0.35 * far, 250 + 250 * charge, 64);
         }
-      } else if (!hold && this.mode === 'idle') {
+      } else if (this.mode === 'idle') {
         this.ripple -= dt;
         if (this.ripple <= 0) {
           this.ripple = 9 + 3 * Math.sin(world.t);
@@ -543,9 +627,9 @@ export class Field {
     }
 
     world.update(dt, orb, still);
-    this.draw(orb);
+    this.draw(orb, drifting);
 
-    const lively = hold || this.playing || moving || this.after || ghosts.length || (this.mode === 'tune' && !still) || world.waves.some(wv => wv.speed > 200);
+    const lively = staged || this.playing || moving || this.after || ghosts.length || world.waves.some(wv => wv.speed > 200);
     if (document.hidden || (!lively && (still || cur.veil > 0.98))) {
       this.running = false;
       this.calm = false;
@@ -613,7 +697,98 @@ export class Field {
     });
   }
 
-  draw(orb) {
+  // The sides: each a small orb in its own colour, on a faint ring that shows
+  // where it rests. An answer of none is an empty ring; anything more is lit.
+  drawSides(orb, seen) {
+    if (!this.bodies.length) return;
+    const { ctx } = this;
+    const { cx, cy, R } = orb;
+    for (const b of this.bodies) {
+      const rgb = sideColour(b.id);
+      const live = this.live?.key === b.id;
+      const x = cx + b.x * R, y = cy + b.y * R, r = Math.max(3.5, sizeOf(b.value) * R);
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.lineWidth = 1;
+      ctx.strokeStyle = css(rgb, (live ? 0.26 : 0.1) * seen);
+      ctx.beginPath();
+      ctx.arc(cx, cy, ringOf(b.value) * R, 0, TAU);
+      ctx.stroke();
+      const glow = ctx.createRadialGradient(x, y, r * 0.4, x, y, r * 3.2);
+      glow.addColorStop(0, css(rgb, (live ? 0.5 : 0.28) * seen));
+      glow.addColorStop(1, css(rgb, 0));
+      ctx.fillStyle = glow;
+      ctx.fillRect(x - r * 3.2, y - r * 3.2, r * 6.4, r * 6.4);
+      ctx.globalCompositeOperation = 'source-over';
+      if (b.value < 0.5) {
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = css(rgb, 0.85 * seen);
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, TAU);
+        ctx.stroke();
+      } else {
+        const body = ctx.createRadialGradient(x, y - r * 0.2, 0, x, y, r);
+        body.addColorStop(0, css(mix(rgb, [1, 1, 1], 0.7), seen));
+        body.addColorStop(0.7, css(rgb, seen));
+        body.addColorStop(1, css(rgb, 0.85 * seen));
+        ctx.fillStyle = body;
+        ctx.beginPath();
+        ctx.arc(x, y, r, 0, TAU);
+        ctx.fill();
+      }
+    }
+    // While a check-in is open each side carries its name and where it stands,
+    // set just outside it, away from the orb.
+    const named = this.staged * seen;
+    if (named > 0.05) {
+      ctx.font = SIDE_FONT;
+      for (const b of this.bodies) {
+        const live = this.live?.key === b.id;
+        const x = cx + b.x * R, y = cy + b.y * R, r = Math.max(3.5, sizeOf(b.value) * R);
+        const d = Math.hypot(b.x, b.y) || 1, ux = b.x / d, uy = b.y / d;
+        const out = r + (live ? 24 : 8);
+        const text = `${(DIM_INFO[b.id] || MATCH_INFO[b.id]).label} ${Math.round(live ? this.live.step : b.value)}`;
+        const wide = ctx.measureText(text).width;
+        ctx.textAlign = ux > 0.4 ? 'left' : ux < -0.4 ? 'right' : 'center';
+        ctx.textBaseline = uy > 0.4 ? 'top' : uy < -0.4 ? 'bottom' : 'middle';
+        const lo = ctx.textAlign === 'left' ? 6 : ctx.textAlign === 'right' ? 6 + wide : 6 + wide / 2;
+        const hi = this.w - (ctx.textAlign === 'right' ? 6 : ctx.textAlign === 'left' ? 6 + wide : 6 + wide / 2);
+        ctx.fillStyle = css(mix(sideColour(b.id), [1, 1, 1], 0.55), (live ? 1 : 0.82) * named);
+        ctx.fillText(text, clamp(x + ux * out, lo, Math.max(lo, hi)), y + uy * out);
+      }
+    }
+    ctx.globalCompositeOperation = 'lighter';
+  }
+
+  // The dial: ten marks round whatever is being turned, lit up to where it
+  // stands. Outside them, a thin line closes as a dial left alone gets ready
+  // to keep itself.
+  drawDial(p, seen) {
+    const { ctx, live } = this;
+    const at = this.spotOf(live.key);
+    const rgb = at.side ? sideColour(live.key) : p.raw.core;
+    const rr = at.r + (at.side ? 9 : Math.max(13, at.r * 0.36));
+    const each = TAU / TOP, gap = at.side ? 0.2 : 0.1;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.lineCap = 'butt';
+    ctx.lineWidth = at.side ? 3 : 4.5;
+    for (let i = 0; i < TOP; i++) {
+      const from = -Math.PI / 2 + i * each + gap / 2;
+      ctx.strokeStyle = i < live.step ? css(rgb, 0.96 * seen) : css(p.raw.inkSoft, 0.2 * seen);
+      ctx.beginPath();
+      ctx.arc(at.x, at.y, rr, from, from + each - gap);
+      ctx.stroke();
+    }
+    if (live.settle > 0) {
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = css(p.raw.ink, 0.75 * seen);
+      ctx.beginPath();
+      ctx.arc(at.x, at.y, rr + 8, -Math.PI / 2, -Math.PI / 2 + TAU * clamp(live.settle));
+      ctx.stroke();
+    }
+    ctx.globalCompositeOperation = 'lighter';
+  }
+
+  draw(orb, drifting) {
     const { ctx, w, h, cur, world, sprites } = this;
     const p = this.look(cur);
     const t = world.t;
@@ -661,12 +836,13 @@ export class Field {
     world.drawSpecks(ctx, sprites, cam, dim);
 
     // The thread: where the last check-ins were, or the path of a replay so far.
-    const shown = (1 - cur.veil) * this.words;
+    // While a check-in is open the thread steps back: the orb has left the map.
+    const shown = (1 - cur.veil) * (1 - this.staged);
     const run = this.playing;
     if (run) {
       this.drawThread(run.pts.slice(Math.max(0, run.i + 1 - TAIL), run.i + 1), run.moving ? { x: ox, y: oy, e: run.e, next: run.pts[run.i + 1] } : null, 0.95 * shown);
-    } else if (this.mode !== 'tune' && (this.thread.length > 1 || (this.thread.length && this.hold))) {
-      this.drawThread(this.thread, this.hold?.formed ? { x: ox, y: oy, e: 1, next: cur } : null, (this.hold ? 0.5 : 0.62) * shown);
+    } else if (this.thread.length > 1) {
+      this.drawThread(this.thread, null, 0.62 * shown);
     }
 
     if (seen > 0.01) {
@@ -726,7 +902,7 @@ export class Field {
       }
 
       // Trails: afterimages along the way it came, fading smoothly as they age.
-      if (this.ghosts.length || (still && trails >= 0.02 && this.mode === 'tune')) {
+      if (this.ghosts.length || (still && trails >= 0.02 && drifting)) {
         const glow = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
         glow.addColorStop(0, css(p.raw.core, 0.9));
         glow.addColorStop(0.4, css(p.raw.orb, 0.55));
@@ -746,7 +922,7 @@ export class Field {
           ghost(g.x, g.y, g.R * (1.05 - 0.25 * age), 0.2 * trails * (1 - age) ** 1.5 * seen);
         }
         // With motion reduced the orb stays put, so the trail is drawn as a still fan beside it.
-        if (still && this.mode === 'tune') {
+        if (still && drifting) {
           for (let k = 1; k <= 6; k++) ghost(ox - k * R * 0.55 * trails, oy, R * (1.05 - 0.04 * k), 0.34 * trails * (1 - k / 7) ** 1.5 * seen);
         }
         ctx.setTransform(this.scale, 0, 0, this.scale, 0, 0);
@@ -825,6 +1001,9 @@ export class Field {
       ctx.globalAlpha = 0.5 * seen;
       ctx.drawImage(sprites.c, ox - heart / 2, oy - R * 0.12 - heart / 2, heart, heart);
       ctx.globalAlpha = 1;
+
+      this.drawSides(orb, seen);
+      if (this.live && this.mode === 'stage') this.drawDial(p, seen);
     }
 
     world.drawMotes(ctx, sprites, cam, dim * (0.6 + 0.4 * (1 - cur.veil)));
@@ -847,7 +1026,7 @@ export class Field {
     ctx.globalCompositeOperation = 'source-over';
 
     // A little night kept behind the words at the top; more of it as the scene brightens.
-    const shade = (0.22 + 0.45 * far * cur.presence) * this.words * (1 - cur.veil);
+    const shade = (0.22 + 0.45 * far * cur.presence) * (1 - cur.veil);
     if (shade > 0.01) {
       const top = ctx.createLinearGradient(0, 0, 0, this.insets.top + 10);
       top.addColorStop(0, css(p.raw.deep, shade));
@@ -874,7 +1053,7 @@ export class Field {
   }
 }
 
-// everything the orb needs to be drawn as this check-in: its five dimensions,
+// everything the orb needs to be drawn as this check-in: the five things it wears,
 // with the usual values where one was not given, and its match if it has one
 function whole(pt) {
   const out = { ...REST, ...PLAIN, ...clean(pt) };
@@ -885,7 +1064,7 @@ function whole(pt) {
 // a check-in as the thread keeps it: all of the above, and its colour
 function node(pt) {
   const dims = whole(pt);
-  return { ...dims, rgb: palette(dims).raw.accent };
+  return { ...dims, rgb: palette(dims).raw.accent, sides: sidesOf(pt) };
 }
 
 // how many seconds of the orb's path a trail keeps

@@ -13,6 +13,15 @@
 
 import { entryFor } from './kinds.js';
 
+// ---- the dial ---------------------------------------------------------------
+// Each step of a dial is one note of a five-note ladder that cannot clash with
+// itself, built on 264 Hz: an octave under 528, the tone of "even". Two
+// octaves cover the eleven places, so where a dial stands can be heard. The
+// small orbs sound an octave higher than the first.
+const LADDER = [1, 9 / 8, 5 / 4, 3 / 2, 5 / 3];
+export const TICK_BASE = 264;
+export const tickHz = (step, side = false) => TICK_BASE * LADDER[step % 5] * 2 ** (Math.floor(step / 5) + (side ? 1 : 0));
+
 // ---- the feeling ----------------------------------------------------------
 
 export const TONES = [

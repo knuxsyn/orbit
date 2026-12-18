@@ -1,15 +1,15 @@
 // Orbit: wiring. Opens the vault, runs the field, and decides which view is up.
 
 import {
-  addPoint, autoClose, dueEchoes, lastPoint, openPassage, landPassage, findPassage, describe,
-  threadOf, replayOf, timelapseOf, deepOffer, DAY, INSTRUMENT,
+  autoClose, dueEchoes, lastPoint, openPassage, landPassage, findPassage, describe,
+  threadOf, replayOf, timelapseOf, deepOffer, DAY,
 } from './model.js';
 import { palette } from './color.js';
-import { Vault, askToPersist } from './store.js';
+import { Vault } from './store.js';
 import { Field } from './field.js';
 import { Score } from './sound.js';
 import { voiceFor } from './tuning.js';
-import { keptSheet } from './sheet.js';
+import { Checkin } from './checkin.js';
 import { skyView, passageView, vaultView, lockedView, stepWords } from './views.js';
 import { deepView } from './deep.js';
 import { supportView } from './support.js';
@@ -20,7 +20,9 @@ import { ago, span } from './ui.js';
 const $ = id => document.getElementById(id);
 const root = document.documentElement;
 const el = {
-  home: $('home'), line: $('now-line'), sub: $('now-sub'), action: $('top-action'),
+  home: $('home'), top: $('top'), line: $('now-line'), sub: $('now-sub'), action: $('top-action'), turns: $('turns'),
+  bar: $('turn-bar'), dialLow: $('dial-low'), dialNum: $('dial-num'), dialWord: $('dial-word'), dialHigh: $('dial-high'),
+  hint: $('turn-hint'), voice: $('voice'), less: $('less'), keep: $('keep'), more: $('more'),
   echo: $('echo-line'), offer: $('deep-line'), panel: $('panel'), sheetHost: $('sheet-host'), toast: $('toast'), theme: $('theme-color'),
 };
 
@@ -28,7 +30,8 @@ const app = {
   vault: new Vault(),
   field: null,
   score: new Score(),
-  ui: { range: 90, echo: null, sheet: false, holding: false, replay: null, matching: false, deep: null, file: null },
+  checkin: null, // the check-in in progress, if any (checkin.js)
+  ui: { range: 90, echo: null, replay: null, deep: null, file: null },
   get state() { return this.vault.state; },
   now: () => Date.now(),
 
@@ -69,41 +72,7 @@ const app = {
   },
 
   // ---- the check-in ------------------------------------------------------
-
-  // `made` is how the hold was made; the rest of the record is read here, as
-  // it is kept. None of it is asked, and none of it changes the gesture.
-  released(dims, made) {
-    const echo = this.ui.echo;
-    const now = this.now();
-    const how = {
-      v: INSTRUMENT,
-      tz: -new Date(now).getTimezoneOffset(),
-      by: made.by,
-      holdMs: made.holdMs,
-      farHeld: dims.far,
-      sound: made.sound,
-      reduced: this.field.reduced,
-    };
-    const ref = addPoint(this.state, { dims, now, how, echoOf: echo ? { passageId: echo.passageId, key: echo.key } : null });
-    const passage = findPassage(this.state, ref.passageId);
-    const kind = echo ? 'echo' : passage.open ? 'during' : 'fresh';
-    this.ui.echo = null;
-    this.ui.sheet = true;
-    this.field.keep(dims);
-    this.saveSoon();
-    if (this.state.passages.length === 1) askToPersist();
-    el.sheetHost.replaceChildren(keptSheet(this, { ...ref, kind, echoLabel: echo?.label }));
-    this.render();
-    el.sheetHost.firstChild.querySelector('.caption').focus?.();
-  },
-
-  closeSheet(message) {
-    this.ui.sheet = false;
-    el.sheetHost.replaceChildren();
-    this.field.release();
-    this.commit();
-    if (message) this.toast(message);
-  },
+  // All of it, from the first touch to Done, is in checkin.js.
 
   answerEcho(passageId, key) {
     const due = dueEchoes(this.state, this.now()).find(e => e.passage.id === passageId && e.key === key);
@@ -135,32 +104,13 @@ const app = {
     this.render();
   },
 
-  // ---- Match it ---------------------------------------------------------
-  // Opened from the kept sheet (sheet.js). The orb comes down and drifts
-  // while three strings change how it looks and sounds.
+  // the voice: off until it is first chosen, then remembered
+  get voiceOn() { return this.state?.settings?.voice === true; },
 
-  matchStart(point, match, panel) {
-    this.ui.matching = true;
-    // halfway between the words at the top and the strings at the bottom
-    const top = this.field.insets.top - 70, bottom = innerHeight - panel.offsetHeight;
-    this.field.tune(match, (top + bottom) / 2 / innerHeight, (bottom - top) / 2);
-    this.score.setMatch(match);
-    this.score.begin(point);
-    this.home();
-  },
-
-  matchLive(point, match) {
-    this.field.setMatch(match);
-    this.score.setMatch(match);
-    this.score.follow(point);
-  },
-
-  matchEnd(point, kept) {
-    this.ui.matching = false;
-    this.field.endTune(point.match);
-    if (kept) this.score.resolve(point); else this.score.hush();
-    this.score.setMatch(null);
-    this.home();
+  setVoice(on) {
+    if (this.voiceOn === on) return;
+    this.state.settings = { ...this.state.settings, voice: on };
+    this.saveSoon();
   },
 
   // ---- the trajectory ---------------------------------------------------
@@ -169,7 +119,7 @@ const app = {
   // changing as it goes, and the words at the top follow. The view that was
   // up waits underneath. Any touch stops it.
   replay(steps, { voice = null, seconds = 14, words }) {
-    if (steps.length < 2 || this.ui.replay || this.ui.sheet) return;
+    if (steps.length < 2 || this.ui.replay || this.checkin.on) return;
     this.ui.replay = { steps, i: 0, words };
     this.render();
     this.score.setVoice(voice);
@@ -203,7 +153,7 @@ const app = {
   // Landing closes the passage, and shows once where it went.
   land(passageId, { watch = true } = {}) {
     landPassage(this.state, passageId, this.now());
-    if (this.ui.sheet) this.closeSheet('Landed. The first echo comes tomorrow.');
+    if (this.checkin.on) this.checkin.close('Landed. The first echo comes tomorrow.');
     else { this.commit(); this.toast('Landed. The first echo comes tomorrow.'); }
     if (watch && !this.field.reduced) this.playPassage(passageId);
   },
@@ -216,12 +166,14 @@ const app = {
   },
 
   lock() {
+    this.checkin.close();
     this.vault.lock();
     this.showRest();
     this.render();
   },
 
   async erase() {
+    this.checkin.close();
     if (this.vault.demo) this.vault.leaveDemo();
     await this.vault.erase(this.now());
     this.ui.echo = null;
@@ -231,6 +183,7 @@ const app = {
   },
 
   enterDemo() {
+    this.checkin.close();
     this.vault.enterDemo(sampleState(this.now()));
     this.ui.echo = null;
     this.showRest();
@@ -238,6 +191,7 @@ const app = {
   },
 
   leaveDemo() {
+    this.checkin.close();
     this.vault.leaveDemo();
     this.ui.echo = null;
     this.showRest();
@@ -289,7 +243,7 @@ const app = {
     el.home.inert = !onField;
     el.home.classList.toggle('away', !onField);
     this.field.setVeil(!onField);
-    this.field.enabled = onField && !this.ui.sheet && !replaying;
+    this.field.enabled = onField && !replaying;
     this.score.setEnabled(this.soundOn);
     this.home();
   },
@@ -299,19 +253,11 @@ const app = {
     const state = this.state;
     const cls = el.home.classList;
     const replay = this.ui.replay;
-    cls.toggle('has-sheet', this.ui.sheet && !this.ui.matching);
-    cls.toggle('holding', this.ui.holding);
     cls.toggle('replaying', Boolean(replay));
-    cls.toggle('matching', this.ui.matching);
-    if (!state || this.ui.holding) return;
-
-    if (this.ui.matching) {
-      el.line.textContent = 'Match it.';
-      el.sub.textContent = 'Make it look and sound like it did.';
-      el.action.hidden = true;
-      el.echo.hidden = el.offer.hidden = true;
-      return;
-    }
+    cls.toggle('checking', this.checkin.on);
+    if (!state) return;
+    if (this.checkin.on) return this.checkin.words(); // a check-in has the screen
+    el.turns.hidden = el.bar.hidden = true;
 
     if (replay) {
       const step = replay.steps[replay.i];
@@ -335,18 +281,18 @@ const app = {
     let line, sub, action = null;
     if (echo) {
       line = `${echo.name}, ${echo.label}.`;
-      sub = 'Hold where you are now.';
+      sub = 'Touch anywhere, and say where you are now.';
       action = ['Not now', () => { this.ui.echo = null; this.home(); }];
     } else if (open) {
       line = `In ${open.name || 'a passage'}.`;
-      sub = `${span(now - open.startedAt)} in. Hold whenever something shifts.`.replace(/^./, c => c.toUpperCase());
+      sub = `${span(now - open.startedAt)} in. Touch anywhere whenever something shifts.`.replace(/^./, c => c.toUpperCase());
       action = ['Land', () => this.land(open.id)];
     } else if (last) {
       line = describe(last);
-      sub = `${ago(last.t, now)[0].toUpperCase()}${ago(last.t, now).slice(1)}.${state.passages.length < 6 ? ' Hold anywhere to check in.' : ''}`;
+      sub = `${ago(last.t, now)[0].toUpperCase()}${ago(last.t, now).slice(1)}.${state.passages.length < 6 ? ' Touch anywhere to check in.' : ''}`;
     } else {
-      line = 'Hold anywhere.';
-      sub = 'Slide toward how it feels. Rest your thumb to go further from ordinary, stir it to come back. Let go to keep it.';
+      line = 'Touch anywhere.';
+      sub = 'The orb asks three things, one at a time. Turn each with your voice or a finger. About ten seconds.';
     }
     el.line.textContent = line;
     el.sub.textContent = sub;
@@ -397,33 +343,25 @@ const app = {
   },
 
   async start() {
+    this.checkin = new Checkin(this, el);
+    // The field reports the hand; the check-in decides what it means.
     this.field = new Field($('field'), {
-      onStart: dims => { this.ui.holding = true; this.liveText = ''; this.score.setVoice(this.voiceNow()); this.score.setMatch(null); this.score.begin(dims); this.home(); },
-      onLive: (dims, formed) => {
-        this.theme(dims);
-        this.score.follow(dims);
-        const text = formed ? describe(dims) : 'Keep holding.';
-        if (text !== this.liveText) {
-          this.liveText = text;
-          el.line.textContent = text;
-          el.sub.textContent = !formed ? '' : this.state.passages.length < 8 ? 'Rest to go further, stir to come back. Let go to keep it.' : 'Let go to keep it.';
-          el.action.hidden = true;
-        }
-      },
-      onRelease: (dims, made) => {
-        this.ui.holding = false;
-        const sound = this.score.status; // as it was while rating, before the bell is struck
-        this.score.resolve(dims);
-        this.released(dims, { ...made, sound });
-      },
-      onTooShort: cancelled => { this.ui.holding = false; this.score.hush(); this.home(); if (!cancelled) this.toast('Hold a little longer, then let go.'); },
+      onWake: () => { this.checkin.wake(); this.home(); },
+      onDial: (kind, amount) => this.checkin.push(kind, amount),
+      onTap: on => this.checkin.tap(on),
+      onKey: what => this.checkin.key(what),
+      onFrame: now => this.checkin.frame(now),
     });
     this.measure();
     addEventListener('resize', () => this.measure());
-    addEventListener('hashchange', () => { this.field.stop(); this.render(); });
+    addEventListener('hashchange', () => {
+      this.field.stop();
+      if (this.route().view !== 'field') this.checkin.close(); // what was kept is kept
+      this.render();
+    });
     document.addEventListener('visibilitychange', () => {
-      if (document.hidden) { this.field.stop(); this.save(); this.score.rest(); }
-      else if (this.state && !this.ui.sheet && !this.ui.holding) this.begin();
+      if (document.hidden) { this.field.stop(); this.checkin.pause(); this.save(); this.score.rest(); }
+      else if (this.state && !this.checkin.on) this.begin();
     });
     addEventListener('pagehide', () => this.save());
 
@@ -433,12 +371,13 @@ const app = {
     if ('serviceWorker' in navigator && isSecureContext) navigator.serviceWorker.register('sw.js').catch(() => {});
   },
 
-  // keep the gesture clear of the words at the top and the links at the bottom
+  // keep the resting map clear of the words at the top and the links at the bottom
   measure() {
     const cs = getComputedStyle(el.home);
     this.field.insets = { top: parseFloat(cs.paddingTop) + 176, bottom: parseFloat(cs.paddingBottom) + 96, side: 30 };
     this.field.resize();
     if (this.state) this.showRest();
+    if (this.checkin.on) this.checkin.fit();
   },
 };
 

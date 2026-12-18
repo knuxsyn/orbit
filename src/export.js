@@ -10,21 +10,23 @@
 //
 //   data    { format, format_version, orbit, made, tz, sample?, scope, left_out, counts, key, passages[] }
 //   passage { n, named, name?, kind?, started, ended, open, echoes, checkins[], reports[] }
-//   checkin { n, at, tz, phase, echo, tone, charge, far, open, clear, pull, match, note?, how }
+//   checkin { n, at, tz, phase, echo, tone, charge, far, open, time, body, senses, clear, meaning, hard, pull, match, note?, how }
 //   report  { about, set, orbit, tz, started, touched, answers }
 //
 // `name` and `kind` are absent when what it was is left out; `note` and the
 // written answers are absent when own words are left out (see left_out).
 
 import {
-  DIMS, DIM_INFO, ECHOES, INSTRUMENT, MATCH, MATCH_INFO, DEEP_ITEMS, DEEP_TEXTS, DEEP_TIME, DEEP_SET,
+  DIMS, CORE, SIDES, DIM_INFO, ECHOES, INSTRUMENT, MATCH, MATCH_INFO, TURN_BY, DEEP_ITEMS, DEEP_TEXTS, DEEP_TIME, DEEP_SET,
   deepForm, screenKeys, deepOf, deepTable, describe, wordFor, matchWords, howWords, passageShift, pullOf, groundShift,
 } from './model.js';
 import { kindLine } from './kinds.js';
 import { palette, css } from './color.js';
 import { orbStops, span, signed } from './ui.js';
 
-export const EXPORT_FORMAT = 1;
+// 2: the sides (time, body, senses, meaning, hard) beside each check-in, and in
+// `how` the dial's steps, its ticks, and one record for each dial turned.
+export const EXPORT_FORMAT = 2;
 
 const VALUES = [...DIMS, 'pull'];
 const REPORT_AT = ['after', ...ECHOES.map(e => e.key)];
@@ -77,9 +79,23 @@ function checkinOut(pt, n, words) {
   out.how = how ? {
     orbit: num(how.v), made_by: how.by ?? null, hold_ms: num(how.holdMs), far_when_released: num(how.farHeld),
     sound: how.sound ?? null, reduced_motion: typeof how.reduced === 'boolean' ? how.reduced : null,
+    steps: num(how.steps), ticks: how.ticks ?? null, turns: turnsOut(how.turns),
   } : null;
   return out;
 }
+
+// One record for each dial that was turned, by the dial's name.
+function turnsOut(turns) {
+  if (!turns || typeof turns !== 'object') return null;
+  const out = {};
+  for (const [key, t] of Object.entries(turns)) {
+    if (t && typeof t === 'object') out[key] = { by: t.by ?? null, from: num(t.from), moves: num(t.moves), ms: num(t.ms), kept_itself: typeof t.rest === 'boolean' ? t.rest : null };
+  }
+  return out;
+}
+const turnsIn = turns => (turns && typeof turns === 'object'
+  ? Object.fromEntries(Object.entries(turns).map(([key, t]) => [key, { by: t.by, from: t.from, moves: t.moves, ms: t.ms, rest: t.kept_itself }]))
+  : null);
 
 // Answers in the order they were asked. Null (shown and left) and absent
 // (never shown) both pass through exactly as they are.
@@ -177,9 +193,12 @@ const COLUMN = { after: 'After', '1d': '1 day', '1w': '1 week', '1m': '1 month',
 function revive(p) {
   const points = p.checkins.map(c => ({
     n: c.n, t: Date.parse(c.at), tz: c.tz, phase: c.phase, echoKey: c.echo,
-    tone: c.tone, charge: c.charge, far: c.far, open: c.open, clear: c.clear, pull: c.pull,
+    ...Object.fromEntries(VALUES.map(k => [k, c[k] ?? null])), // a file made before a dial existed simply has no answer for it
     match: c.match, note: c.note ?? null,
-    how: c.how ? { v: c.how.orbit, tz: c.tz, by: c.how.made_by, holdMs: c.how.hold_ms, farHeld: c.how.far_when_released, sound: c.how.sound, reduced: c.how.reduced_motion } : null,
+    how: c.how ? {
+      v: c.how.orbit, tz: c.tz, by: c.how.made_by, holdMs: c.how.hold_ms, farHeld: c.how.far_when_released, sound: c.how.sound, reduced: c.how.reduced_motion,
+      steps: c.how.steps ?? null, ticks: c.how.ticks ?? null, turns: turnsIn(c.how.turns),
+    } : null,
   }));
   return {
     n: p.n, name: p.name ?? (p.named ? '' : null), kind: p.kind ?? null, open: p.open, echo: p.echoes,
@@ -236,9 +255,12 @@ export function exportBody(data) {
       `${day(pt.t, z)}, ${clock(pt.t, z)}`,
       !quietly && !echo && first && pt !== first ? `${span(pt.t - first.t)} in` : null,
     ]);
-    const extra = ['open', 'clear'].map(d => wordFor(d, pt[d])).filter(Boolean).join(', ');
-    const nums = dots([...DIMS, ...(pt.phase === 'echo' ? ['pull'] : [])].map(d => `${DIM_INFO[d].label} ${dash(pt[d])}`));
-    const matched = pt.match ? `Matched: ${esc(matchWords(pt.match))}. ${dots(MATCH.map(k => `${MATCH_INFO[k].label} ${dash(pt.match[k])}`))}` : '';
+    // the first three always, then the sides that were taken (and the pull, at an echo)
+    const taken = SIDES.filter(d => pt[d] !== null && pt[d] !== undefined);
+    const extra = taken.map(d => wordFor(d, pt[d])).filter(Boolean).join(', ');
+    const nums = dots([...CORE, ...taken, ...(pt.phase === 'echo' ? ['pull'] : [])].map(d => `${DIM_INFO[d].label} ${dash(pt[d])}`));
+    const seen = pt.match ? MATCH.filter(k => pt.match[k] !== null && pt.match[k] !== undefined) : [];
+    const matched = seen.length ? `${matchWords(pt.match) ? `What it looked like: ${esc(matchWords(pt.match))}. ` : ''}${dots(seen.map(k => `${MATCH_INFO[k].label} ${pt.match[k]}`))}` : '';
     return `<li><span class="dot">${orbSvg(pt, 28, nextId())}</span><div>`
       + `<p class="when">${when}</p>`
       + `<p>${esc(describe(pt))}${extra ? ` ${esc(capital(extra))}.` : ''}</p>`
@@ -372,8 +394,12 @@ function keyHtml(data) {
   return [
     '<h2>How to read this</h2>',
     '<h3>A check-in</h3>',
-    '<p>One hold on the field. Sliding sets tone and charge, resting longer sets how far, and the rest can be set on strings afterwards. Each is a number from 0 to 100. A dash means it was not answered. It is never filled in with a middle value.</p>',
-    `<table class="key"><tbody>${DIMS.map(k => row(DIM_INFO[k].label, ends(k))).join('')}${row('Pull', `${ends('pull')}. Asked only at an echo.`)}</tbody></table>`,
+    '<p>The orb asks three things, one dial at a time: tone, charge, and how far from ordinary. After those the person may take any of the sides below. Each is one more dial, and a side not taken is not listed. A dial is turned by voice (a hum that slides up or down), or by dragging, pinching, twisting, the buttons or the keys.</p>',
+    '<p>Every dial has eleven places, 0 to 10. They are written here as 0 to 100 in steps of ten, so that check-ins made before version 9, on a finer scale, line up with them. A dash means it was not answered. It is never filled in with a middle value.</p>',
+    `<table class="key"><tbody>${CORE.map(k => row(DIM_INFO[k].label, ends(k))).join('')}</tbody></table>`,
+    '<h3>The sides</h3>',
+    `<table class="key"><tbody>${SIDES.map(k => row(DIM_INFO[k].label, `${esc(DIM_INFO[k].ask)}<span class="ends">${ends(k)}</span>`)).join('')}${row('Pull', `${esc(DIM_INFO.pull.ask)}<span class="ends">${ends('pull')}. Asked only at an echo.</span>`)}</tbody></table>`,
+    '<p class="fine">The sides ask about the same things as a longer research question set, in one dial each and in the moment. That set asks afterwards and at more length. Its own questions, word for word, are in the deep report below.</p>',
     '<h3>Where it sits</h3>',
     `<table class="key"><tbody>${[
       row('Check-in', 'Standing alone, not part of a longer passage. It is kept as a passage of one, so it has a passage number too.'),
@@ -382,15 +408,18 @@ function keyHtml(data) {
       row('After', 'The last one, on landing.'),
       row('Echo', 'Asked again one day, one week, one month and three months after landing: where the person is now, and how much the experience still pulls.'),
     ].join('')}</tbody></table>`,
-    '<h3>Matched</h3>',
-    '<p>Optional. The person tuned the orb until it looked and sounded like the moment did. Three numbers from 0 to 100.</p>',
+    '<h3>What it looked like</h3>',
+    '<p>Three more sides, for what was seen. The person turned each until the orb looked like the moment did.</p>',
     `<table class="key"><tbody>${MATCH.map(k => row(MATCH_INFO[k].label, `${esc(MATCH_INFO[k].low)} to ${esc(MATCH_INFO[k].high)}`)).join('')}</tbody></table>`,
     '<h3>How it was made</h3>',
-    '<p>Noted by Orbit as the person let go, never asked. It is here so the numbers can be read honestly. Check-ins made before version 6 have none of it.</p>',
+    '<p>Noted by Orbit as each dial was kept, never asked. It is here so the numbers can be read honestly. Check-ins made before version 6 have none of it.</p>',
     `<table class="key"><tbody>${[
-      row('Held', 'How long the touch lasted. “Made with the keyboard” when there was no touch.'),
+      row('Turned', 'The way most of the dials were turned, and how long the first three took together.'),
+      row('Kept as it stood', 'A dial kept exactly where it started: the middle for tone, charge and clarity, none for the rest. The answer may be meant, or may be the start.'),
+      row('Listening', 'The dials were turned by voice. Orbit heard pitch only, recorded nothing, and made no sound of its own until the end.'),
       row('Sound', 'Whether Orbit’s score was on, off, or on but not playing. A phone on silent cannot be told from on.'),
-      row('Far moved', 'Far was changed on its string after letting go. The value on letting go is kept beside it.'),
+      row('Held', 'Before version 9 a check-in was one long touch. This is how long it lasted.'),
+      row('Far moved', 'Before version 9: far was changed on its string after letting go. The value on letting go is kept beside it.'),
       row('Reduced motion', 'The phone asked for less movement.'),
     ].join('')}</tbody></table>`,
     '<h3>The deep report</h3>',
@@ -405,7 +434,7 @@ function keyHtml(data) {
     '<h2>For analysis</h2>',
     '<p>The exact record this page was drawn from is inside this file as JSON, in the block with the id <code>orbit-data</code>. Open the file in a text editor to see it. Nothing on this page comes from anywhere else.</p>',
     `<div class="scroll"><table class="key fields"><tbody>${[
-      field('format, format_version', 'What this is. The layout of the data is version 1.'),
+      field('format, format_version', `What this is. The layout of the data is version ${EXPORT_FORMAT}. Version 1 had no sides, and no steps, ticks or turns.`),
       field('orbit', 'The version of Orbit that made the file.'),
       field('made, tz', 'When the file was made, in world time (UTC), and that clock’s offset in minutes, east positive.'),
       field('sample', 'Present and true only when this is Orbit’s sample data, not a person’s.'),
@@ -414,8 +443,9 @@ function keyHtml(data) {
       field('counts', 'How many passages, check-ins and deep reports follow.'),
       field('key', 'The scales and the questions, as printed above.'),
       field('passages[]', '<code>n</code> its number in this file. <code>named</code> whether it was given a name. <code>name</code>, <code>kind</code> what it was. <code>started</code>, <code>ended</code> in UTC. <code>open</code> not yet landed. <code>echoes</code> whether later check-ins are being asked for.'),
-      field('checkins[]', '<code>n</code>, <code>at</code> (UTC), <code>tz</code> (offset, or null if not noted), <code>phase</code> (pulse is a check-in standing alone; before, during, after, echo), <code>echo</code> (1d, 1w, 1m, 3m), then <code>tone charge far open clear pull</code>, <code>match</code>, <code>note</code>.'),
-      field('how', '<code>orbit</code> version, <code>made_by</code> hold or keys, <code>hold_ms</code>, <code>far_when_released</code>, <code>sound</code> on, off or blocked, <code>reduced_motion</code>.'),
+      field('checkins[]', '<code>n</code>, <code>at</code> (UTC), <code>tz</code> (offset, or null if not noted), <code>phase</code> (pulse is a check-in standing alone; before, during, after, echo), <code>echo</code> (1d, 1w, 1m, 3m), then <code>tone charge far</code>, the sides <code>open time body senses clear meaning hard</code>, <code>pull</code>, <code>match</code> (trails, symmetry, curve), <code>note</code>.'),
+      field('how', `<code>orbit</code> version. <code>made_by</code> ${TURN_BY.join(', ')}, or hold before version 9. <code>sound</code> on, off, blocked or listening. <code>reduced_motion</code>. <code>steps</code> how many places each dial had. <code>ticks</code> whether a step was felt, heard or seen. <code>hold_ms</code>, <code>far_when_released</code> only before version 9.`),
+      field('how.turns', 'One entry for each dial turned, by its name: <code>by</code> the way it was turned, or none if it was kept where it started. <code>from</code> where it started. <code>moves</code> steps moved, counting back and forth. <code>ms</code> how long it was open. <code>kept_itself</code> true when it was left alone until it kept itself, false when the person kept it.'),
       field('reports[]', '<code>about</code> after, 1d, 1w, 1m or 3m. <code>set</code> the question set’s version. <code>started</code>, <code>touched</code> first and last change, UTC. <code>answers</code> by question name.'),
       field('null', 'It was shown and left. A name that is absent was not asked at that moment.'),
     ].join('')}</tbody></table></div>`,
@@ -429,14 +459,14 @@ body{margin:0}
 .orbit-file{--ink:rgb(228 243 252);--soft:rgb(171 201 218);--line:rgb(171 201 218 / .28);--glow:rgb(84 190 241);
 box-sizing:border-box;padding:48px max(22px,calc(50% - 310px)) 80px;color:var(--ink);
 background:rgb(0 5 12) radial-gradient(140% 460px at 50% -120px,rgb(0 38 64) 0%,rgb(0 5 12) 100%) no-repeat;
-font:400 17px/1.55 Optima,Candara,"Segoe UI","Noto Sans",system-ui,sans-serif;
+font:400 17px/1.55 -apple-system,BlinkMacSystemFont,"Helvetica Neue","Segoe UI",Roboto,"Noto Sans",Arial,sans-serif;
 -webkit-text-size-adjust:100%;text-size-adjust:100%;-webkit-font-smoothing:antialiased;overflow-wrap:break-word}
 .orbit-file *{box-sizing:border-box}
 h1,h2,h3,p,ol,dl,dd,table{margin:0}
 ol{padding:0;list-style:none}
 p{margin-top:12px;text-wrap:pretty}
 .mark{margin:0;color:var(--soft);letter-spacing:.04em}
-h1{margin-top:10px;font-size:clamp(36px,10vw,52px);font-weight:400;line-height:1.06;letter-spacing:-.022em;text-wrap:balance}
+h1{margin-top:10px;font-size:clamp(32px,9vw,46px);font-weight:700;line-height:1.08;letter-spacing:-.022em;text-wrap:balance}
 h2{margin-top:64px;font-size:22px;font-weight:700;line-height:1.2}
 h3{margin-top:34px;font-size:17px;font-weight:700}
 .lede{margin-top:16px;font-size:20px;line-height:1.42}

@@ -24,18 +24,35 @@
 <body>
 
 <canvas id="field" tabindex="0" role="application"
-  aria-label="The field. Hold and slide to check in: left is rough, right is radiant, up is electric, down is still, resting longer means further from ordinary, and stirring your thumb brings it back. With a keyboard, arrows place it, plus and minus set how far, Enter keeps it."></canvas>
+  aria-label="The field. Touch it, or press Enter, to check in. The orb asks three things, one dial at a time. Turn a dial by dragging up or down, by pinching or twisting with two fingers, with the plus and minus buttons, or with the arrow keys. Tap the orb or press Enter to keep it. Escape steps back."></canvas>
 
 <div id="home">
   <header id="top">
     <h1 id="now-line">Orbit</h1>
     <p id="now-sub"></p>
-    <button id="top-action" class="link" type="button" hidden></button>
+    <div id="top-row">
+      <div id="turns" role="group" aria-label="The first three dials" hidden></div>
+      <button id="top-action" class="link" type="button" hidden></button>
+    </div>
   </header>
   <span class="edge edge-left" aria-hidden="true">rough</span>
   <span class="edge edge-right" aria-hidden="true">radiant</span>
   <span class="edge edge-top" aria-hidden="true">electric</span>
   <span class="edge edge-bottom" aria-hidden="true">still</span>
+  <div id="turn-bar" hidden>
+    <div id="dial">
+      <span id="dial-low"></span>
+      <output id="dial-read" aria-live="polite"><b id="dial-num"></b><span id="dial-word"></span></output>
+      <span id="dial-high"></span>
+    </div>
+    <button id="voice" class="btn" type="button" aria-pressed="false">Use your voice</button>
+    <p id="turn-hint"></p>
+    <div class="turn-keys">
+      <button id="less" class="btn step-btn" type="button" aria-label="Less">&minus;</button>
+      <button id="keep" class="btn btn-solid" type="button">Keep</button>
+      <button id="more" class="btn step-btn" type="button" aria-label="More">+</button>
+    </div>
+  </div>
   <div id="calls">
     <button id="deep-line" class="btn echo-call" type="button" hidden></button>
     <button id="echo-line" class="btn echo-call" type="button" hidden></button>
