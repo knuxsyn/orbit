@@ -42,6 +42,7 @@ export class Checkin {
   more = false; // every side is on show, not only the ones offered
   mic = new Mic();
   glide = new Glide();
+  stalled = false; // the microphone is open but the sound engine has not started
 
   constructor(app, el) {
     this.app = app;
@@ -51,6 +52,9 @@ export class Checkin {
     el.less.onclick = () => this.nudge('tap', -1);
     el.voice.onclick = () => this.toggleVoice();
     el.voice.hidden = !Mic.possible;
+    // Some browsers start the sound engine only from a tap they count, and the
+    // touch that woke the orb may not be one. Any tap after it is.
+    addEventListener('pointerup', () => this.mic.nudge(), true);
   }
 
   get point() {
@@ -90,9 +94,9 @@ export class Checkin {
     app.score.setVoice(app.voiceNow());
     app.score.setMatch(null);
     app.field.open({});
-    if (app.voiceOn && Mic.possible) this.listen(); // chosen before: this touch opens the microphone
     this.begin('tone');
     app.score.begin(this.look());
+    if (app.voiceOn && Mic.possible) this.listen(); // chosen before: this touch opens the microphone
   }
 
   // Done, or stopped, or the app is going elsewhere. Everything kept is kept.
@@ -146,9 +150,9 @@ export class Checkin {
     } else if (this.mic.status !== 'off') {
       app.setVoice(false);
       app.toast({
-        denied: 'The microphone is switched off for Orbit. Drag, pinch or twist instead.',
+        denied: 'This browser will not give Orbit the microphone. Drag, pinch or twist instead. Vault has a voice check.',
         none: 'There is no microphone here. Drag, pinch or twist instead.',
-      }[this.mic.status] || 'The microphone would not open. Drag, pinch or twist instead.');
+      }[this.mic.status] || 'The microphone would not open. Drag, pinch or twist instead. Vault has a voice check.');
     }
     this.words();
   }
@@ -234,6 +238,7 @@ export class Checkin {
         if (went) this.nudge('voice', went);
       }
       voiced = this.glide.voiced;
+      if (this.mic.stalled !== this.stalled) { this.stalled = this.mic.stalled; this.words(); } // the hint follows the engine
     }
     const busy = voiced || this.app.field.touching || this.mic.status === 'asking';
     if (busy) t.touched = now;
@@ -320,6 +325,7 @@ export class Checkin {
   // field how much room is left for the orb.
   words() {
     if (!this.on) return;
+    if (!this.turn && !this.ref) return; // nothing in hand and nothing kept yet: there are no words to show
     const { app, el } = this, t = this.turn, pt = this.point;
     const fresh = app.state.passages.length < NEW_TO_IT;
     el.home.classList.toggle('turning', Boolean(t));
@@ -353,7 +359,7 @@ export class Checkin {
       const mic = this.mic.status;
       el.voice.textContent = mic === 'on' ? 'Listening' : mic === 'asking' ? 'Asking…' : 'Use your voice';
       el.voice.setAttribute('aria-pressed', String(mic === 'on'));
-      el.hint.textContent = mic === 'on' ? 'Hum, and slide higher for more, lower for less.'
+      el.hint.textContent = mic === 'on' ? (this.mic.stalled ? 'Tap an empty spot once, so Orbit can hear you.' : t.dial.moved ? 'Go quiet, and it keeps itself.' : 'Hum, and slide higher for more, lower for less.')
         : !fresh ? ''
           : t.dial.moved ? 'Leave it, or tap the orb, to keep it.'
             : 'Drag up for more, down for less. Or pinch, or twist.';

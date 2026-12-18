@@ -3,7 +3,7 @@
 // It never sees your check-ins (those live in IndexedDB) and it only ever
 // fetches Orbit's own files from Orbit's own address.
 
-const VERSION = 'orbit-9';
+const VERSION = 'orbit-10';
 const FILES = [
   './',
   'index.html',
@@ -37,6 +37,7 @@ const FILES = [
   'src/ui.js',
   'src/views.js',
   'src/voice.js',
+  'src/voicetry.js',
   'src/world.js',
 ];
 

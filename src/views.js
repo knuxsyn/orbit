@@ -11,6 +11,7 @@ import { palette, css } from './color.js';
 import { buildCalendar } from './ics.js';
 import { kindRow } from './kindpick.js';
 import { Mic } from './voice.js';
+import { voiceTry } from './voicetry.js';
 import { TONES, FAR_TONE, MOLECULES } from './tuning.js';
 import { h, s, orb, orbStops, ago, clock, shortDate, weekday, monthName, span, inTime, signed, giveFile } from './ui.js';
 
@@ -495,12 +496,17 @@ export function vaultView(app) {
     h('p', { class: 'fine' }, 'It also goes quiet whenever your phone is on silent.'));
 
   // the voice
+  view.append(h('h2', {}, 'Your voice'),
+    h('p', {}, 'Your voice can turn the dials. Hum, and slide higher for more, lower for less. It listens for pitch only, the way a tuner does: no words are understood, and nothing is recorded, kept or sent.'));
   if (Mic.possible) {
-    view.append(h('h2', {}, 'Your voice'),
-      h('p', {}, 'Your voice can turn the dials. Hum, and slide higher for more, lower for less. It listens for pitch only, the way a tuner does: no words are understood, and nothing is recorded, kept or sent.'),
+    view.append(
       h('button', { class: 'toggle', type: 'button', 'aria-pressed': String(app.voiceOn), onclick: () => { app.setVoice(!app.voiceOn); app.render(); } },
         h('span', { class: 'toggle-mark' }), 'Turn the dials with my voice'),
-      h('p', { class: 'fine' }, 'The microphone opens when a check-in starts and closes when it ends. It never listens in the background. Orbit is silent while it listens, and answers with one bell at the end. On an iPhone, the Home Screen app asks for the microphone each time it is opened.'));
+      h('p', {}, 'Try it here first. This makes no check-in.'),
+      voiceTry(),
+      h('p', { class: 'fine' }, 'The microphone opens when a check-in starts and closes when it ends. It never listens in the background. Orbit is silent while it listens, and answers with one bell at the end. On an iPhone, the Home Screen app asks for the microphone each time it is opened. A browser built into another app may refuse the microphone altogether; Safari and Chrome do not.'));
+  } else {
+    view.append(h('p', { class: 'fine' }, 'This browser has no way to give a page the microphone, so the voice is not available here. Safari and Chrome can.'));
   }
 
   // where the notes come from

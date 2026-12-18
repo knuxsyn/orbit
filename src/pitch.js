@@ -75,6 +75,13 @@ export function pitchOf(samples, sampleRate, { minHz = 70, maxHz = 900, floor = 
 export const SEMIS_PER_STEP = 1.5; // how far the voice slides for one step of the dial
 export const semis = (hz, from) => 12 * Math.log2(hz / from);
 
+// The nearest note to a pitch, as a musician would write it: 440 is A4.
+const NOTES = ['C', 'C♯', 'D', 'E♭', 'E', 'F', 'F♯', 'G', 'A♭', 'A', 'B♭', 'B'];
+export function noteName(hz) {
+  const n = Math.round(semis(hz, 440)) + 69;
+  return `${NOTES[((n % 12) + 12) % 12]}${Math.floor(n / 12) - 1}`;
+}
+
 const median = (xs) => {
   const s = [...xs].sort((p, q) => p - q);
   return s[(s.length - 1) >> 1];

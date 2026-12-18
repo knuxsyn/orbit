@@ -483,6 +483,23 @@ button.back { padding-left: 0; border: 0; background: none; font: inherit; }
 .lede { margin-top: 14px; font-size: 20px; line-height: 1.42; }
 .soft { color: var(--ink-soft); }
 .fine { margin-top: 12px; font-size: 15px; color: var(--ink-soft); }
+
+/* Try your voice, in Vault: what it hears, and one dial that moves */
+.voice-try { margin-top: 12px; padding: 16px; border: 1px solid var(--line); border-radius: 18px; }
+.vt-say { margin: 0; font-weight: 600; line-height: 1.35; }
+.vt-live { margin-top: 16px; }
+.vt-meter { position: relative; height: 10px; border-radius: 5px; background: var(--line); overflow: hidden; }
+.vt-level { position: absolute; inset: 0 auto 0 0; width: 0; background: var(--orb); }
+.vt-floor { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--ink); opacity: 0.75; }
+.vt-note { margin-top: 8px; font-size: 15px; color: var(--ink-soft); font-variant-numeric: tabular-nums; }
+.vt-dial { display: flex; align-items: center; gap: 14px; margin-top: 10px; }
+.vt-num { min-width: 1.3em; font-size: 44px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums; }
+.vt-marks { display: flex; flex: 1; gap: 4px; }
+.vt-marks i { flex: 1; height: 14px; border-radius: 3px; background: var(--line); }
+.vt-marks i.lit { background: var(--orb); }
+.voice-try .btn-row { margin-top: 16px; }
+.vt-tech { font-size: 13px; overflow-wrap: anywhere; }
+.vt-tech:empty { display: none; }
 .legend { margin-top: 4px; font-size: 15px; color: var(--ink-soft); }
 .banner { margin: 6px 0 0; padding: 12px 0; border-block: 1px solid var(--line); }
 .btn-row { display: flex; flex-wrap: wrap; gap: 8px 22px; align-items: center; }

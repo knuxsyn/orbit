@@ -8,7 +8,12 @@ const buzz = ms => {
 };
 
 export const Feel = {
-  get can() { return typeof globalThis.navigator?.vibrate === 'function'; },
+  // A laptop's browser has the same call and no motor behind it, so the call
+  // alone proves nothing: it has to be a device that is touched.
+  get can() {
+    const nav = globalThis.navigator;
+    return typeof nav?.vibrate === 'function' && (nav.maxTouchPoints ?? 0) > 0;
+  },
   tick: () => buzz(8),
   thud: () => buzz(22),
 };

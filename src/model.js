@@ -24,7 +24,7 @@ const HOUR = 36e5;
 // same number as VERSION in sw.js (a test holds them together): raise both
 // with every release, so a number can always be traced to the exact gesture,
 // picture and sound that produced it.
-export const INSTRUMENT = 9;
+export const INSTRUMENT = 10;
 
 export const CORE = ['tone', 'charge', 'far'];
 export const SIDES = ['open', 'time', 'body', 'senses', 'clear', 'meaning', 'hard'];
